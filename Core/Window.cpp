@@ -237,6 +237,9 @@ void Window::KeyBoardInput(float deltaTime)
 		return;
 
 	Tetris& activeGame = *games.front();
+
+	// [키보드 조작 비활성화] ↓ 키 소프트 드롭 조작을 사용하지 않음
+	/*
 	auto currentPiece = activeGame.GetCurrentPiece();
 
 	// 아래쪽 방향키를 누르고 있는지 확인 (소프트 드롭)
@@ -246,6 +249,7 @@ void Window::KeyBoardInput(float deltaTime)
 	// 키를 뗐을 때 또는 게임이 종료되었을 때 타이머 초기화
 	else if (currentPiece != nullptr)
 		currentPiece->StopSoftDrop();
+	*/
 
 	// 키 입력 처리 (일반 키 이벤트)
 	while (const auto currentKey = keyboard.ReadKey())
@@ -283,6 +287,8 @@ void Window::KeyBoardInput(float deltaTime)
 		if (activeGame.IsGameOver())
 			continue;
 
+		// [키보드 조작 비활성화] 조각 이동/회전/드롭/홀드 조작을 사용하지 않음
+		/*
 		// 같은 프레임에 R로 리셋되었을 수 있으므로 이벤트마다 현재 조각을 다시 가져온다.
 		auto piece = activeGame.GetCurrentPiece();
 
@@ -333,5 +339,6 @@ void Window::KeyBoardInput(float deltaTime)
 				printf("X\n");
                 break;
 		}
+		*/
 	}
 }
