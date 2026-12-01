@@ -265,7 +265,11 @@ void Piece::Place()
 	tetris.RecordPiecePlaced();
 
 	// 줄이 완성되었는지 검사하여 제거
-	tetris.RemoveLine();	
+	const int linesCleared = tetris.RemoveLine();
+
+	// 줄 점수 + 현재 보드 상태(높이, 구멍, 홀드 사용 여부)를 한 번에 반영
+	tetris.GetScoreManager().ApplyScore(tetris.GetBoard(), linesCleared, tetris.HasUsedHold());
+	tetris.UpdateScoreText();
 
 	std::shared_ptr<Piece> currentPiece = tetris.GetCurrentPiece();
 	currentPiece = nullptr;	// 현재 조각이 고정되었으므로 Tetris 객체의 currentPiece를 nullptr로 설정하여 새로운 조각이 생성될 수 있도록 함 

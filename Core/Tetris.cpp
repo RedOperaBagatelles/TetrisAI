@@ -164,6 +164,7 @@ void Tetris::Ready(int x, int y)
 	hasUsedHold = false;
 	piecesQueue.Reset();
 	boardState.Reset();
+	scoreManager.Reset();
 
 	if (scoreText != nullptr)
 		scoreText->setPosition({ (float)startPixelX + 250, (float)startPixelY + 395 });
@@ -200,7 +201,7 @@ void Tetris::UpdateScoreText()
 	if (scoreText == nullptr)
 		return;
 
-	scoreText->setString("Score : " + std::to_string(boardState.GetScore()) +
+	scoreText->setString("Score : " + std::to_string(scoreManager.GetScore()) +
 		"\nLines : " + std::to_string(boardState.GetLineClearCount()) +
 		"\nPieces : " + std::to_string(boardState.GetPiecesPlaceCount()) +
 		"\nHeight : " + std::to_string(boardState.GetBoardHeight()));
@@ -464,49 +465,18 @@ void Tetris::SendStateAndPlacements()
 	PiecePlacementSender::Send(*this, possiblePlacements);
 }
 
-void Tetris::RemoveLine()
+int Tetris::RemoveLine()
 {
 	const auto board = boardState.GetBoard();
-	int linesRemoved = 0;
 
-	// 아래에서 위로 올라가면서 줄을 검사
-	for (int i = 0; i < height; i++)
-	{
-		bool isFull = true;
-
-		for (int j = 0; j < width; j++)
-		{
-			if (board[i][j] == 0)
-			{
-				isFull = false;
-				break;
-			}
-		}
-
-		if (isFull)
-			linesRemoved++;
-
-		else if (linesRemoved > 0)
-		{
-			// 삭제된 줄 수만큼 위의 줄을 아래로 내림
-			for (int j = 0; j < width; j++)
-				board[i - linesRemoved][j] = board[i][j];
-		}
-	}
-
-	if (linesRemoved > 0)
-	{
-		// 상단의 비워진 줄들을 초기화
-		for (int i = height - linesRemoved; i < height; i++)
-		{
-			for (int j = 0; j < width; j++)
-				board[i][j] = 0;
-		}
-	}
+	// 실제 보드와 AI 후보 보드가 같은 규칙으로 줄을 지우도록 BoardState의 정적 메소드 사용
+	const int linesRemoved = BoardState::ClearFullLines(board);
 
 	boardState.AddLineClearCount(linesRemoved);
 	boardState.RecalculateBoardHeight();
-	UpdateScoreText();
+
+	// 점수 적립과 HUD 갱신은 조각이 고정된 뒤 Piece::Place()에서 한 번에 처리
+	return linesRemoved;
 }
 
 void Tetris::AddRenderRect(float x, float y, float rectWidth, float rectHeight, const sf::Color& color)

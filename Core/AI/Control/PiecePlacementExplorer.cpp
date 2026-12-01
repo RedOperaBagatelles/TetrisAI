@@ -1,6 +1,7 @@
 ﻿#include "PiecePlacementExplorer.h"
 
 #include "Core/Tetris.h"
+#include "Core/BoardState.h"
 #include "Core/Pieces/Piece.h"
 #include "Core/Pieces/IPiece.h"
 #include "Core/Pieces/JPiece.h"
@@ -10,11 +11,13 @@
 #include "Core/Pieces/TPiece.h"
 #include "Core/Pieces/ZPiece.h"
 #include "Core/AI/AIInput.h"
+#include "Core/Score/ScoreManager.h"
 
 #include <algorithm>
 #include <queue>
 #include <memory>
 #include <unordered_set>
+#include <utility>
 
 std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tetris& tetris)
 {
@@ -41,6 +44,7 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 	next.push(0);
 	visited.insert(CreateKey(start));
 
+	// 후보 점수 계산은 ApplyPiece()와 BoardState::ClearFullLines()를 사용
 	// 현재 조각은 보드에 그려져 있으므로 충돌 검사 시 start 조각이 차지하는 칸은 제외 대상
 	constexpr AIAction actions[] = { AIAction::MoveLeft, AIAction::MoveRight, AIAction::MoveDown, AIAction::RotateClockwise, AIAction::RotateCounterClockwise, AIAction::Holding, AIAction::HardDrop };
 
@@ -55,12 +59,31 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 		// 하드 드랍으로 조각이 고정된 상태는 더 이상 탐색하지 않고 결과로만 수집
 		if (current.isPlaced)
 		{
-			// 같은 (위치, 회전) 결과가 이미 수집되었으면 건너뜀
-			const int placeKey = ((static_cast<int>(current.position.y) * Tetris::width + static_cast<int>(current.position.x)) * 4 + static_cast<int>(current.rotation));
+			// 같은 (위치, 회전, 조각 종류, 홀드 여부) 결과는 최단 경로만 남김
+			const int placeKey = ((((static_cast<int>(current.position.y) * Tetris::width + static_cast<int>(current.position.x)) * 4 + static_cast<int>(current.rotation))
+				* static_cast<int>(PieceType::Count) + static_cast<int>(current.currentPiece)) * 2 + (current.hasUsedHold ? 1 : 0));
 
-			// 값을 삽입했을 때 true가 반환되면 처음 수집된 결과이므로 results에 추가
+			// 현재 보드에 그려진 조각을 지우고 최종 조각을 찍은 뒤 줄을 지운 보드로 점수 계산
 			if (placePositionList.insert(placeKey).second)
-				results.push_back({ current.position, current.rotation, BuildActions(nodes, currentIndex) });
+			{
+				map_size boardAfter[Tetris::maxHeight][Tetris::width];
+				BoardState::CopyBoard(boardAfter, tetris.GetBoard());
+
+				// 현재 Piece를 보드에서 제거하고 최종 조각을 최종 위치에 적용하고 줄을 지움
+				ApplyPiece(boardAfter, start.currentPiece, start.position, start.rotation, true);
+				ApplyPiece(boardAfter, current.currentPiece, current.position, current.rotation, false);
+				const int linesCleared = BoardState::ClearFullLines(boardAfter);
+
+				PiecePlacement placement;
+				placement.position = current.position;
+				placement.rotation = current.rotation;
+				placement.pieceType = current.currentPiece;
+				placement.usedHold = current.hasUsedHold;
+				placement.score = tetris.GetScoreManager().PlaceScore(boardAfter, linesCleared, current.hasUsedHold);
+				placement.actions = BuildActions(nodes, currentIndex);
+
+				results.push_back(std::move(placement));
+			}
 
 			continue;
 		}
@@ -173,6 +196,32 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 	}
 
 	return results;
+}
+
+void PiecePlacementExplorer::ApplyPiece(map_size board[BoardState::maxHeight][BoardState::width], PieceType type, const Position& position, low_uint rotation, bool erase)
+{
+	// 조각이 None, Ghost, Count 중 하나라면 무시
+	if (type == PieceType::None || type == PieceType::Ghost || type == PieceType::Count)
+		return;
+
+	const auto& shape = GetShape(type);
+
+	for (int sy = 0; sy < 4; sy++)
+	{
+		for (int sx = 0; sx < 4; sx++)
+		{
+			if (shape[rotation][sy][sx] == 0)
+				continue;
+
+			const int boardX = static_cast<int>(position.x) + sx;
+			const int boardY = BoardState::maxHeight - (static_cast<int>(position.y) + sy + 1);
+
+			if (boardX < 0 || boardX >= BoardState::width || boardY < 0 || boardY >= BoardState::maxHeight)
+				continue;
+
+			board[boardY][boardX] = erase ? 0 : static_cast<map_size>(static_cast<int>(type));
+		}
+	}
 }
 
 const low_uint(&PiecePlacementExplorer::GetShape(PieceType type))[4][4][4]

@@ -10,10 +10,9 @@
 
 std::map<GameCapacity, std::vector<uint8_t>> PiecePlacementSender::pendingMessages;
 
-// 전송되는 바이트 ex (gameID = 1, 총 25바이트) :
-// 02 01 00 03 00 00 01 06 02 00	헤더 : type = 0x02, gameID = 1(u16), x = 3, y = 0, rotation = 0, current = I(1), hold = T(6), 배치개수 = 2(u16)
-// 04 12 00 02 00 02 06					배치1 : x = 4, y = 18(0x12), rot = 0, 액션개수 = 2, [MoveRight, HardDrop]
-// 05 13 01 03 00 02 04 06				배치2 : x = 5, y = 19(0x13), rot = 1, 액션개수 = 3, [MoveRight, RotateCW, HardDrop]
+// 전송되는 바이트 ex (gameID = 1) :
+// 헤더 : type = 0x02, gameID(u16), 현재 조각(x, y, rotation), 현재 조각 종류, 홀드 조각 종류, 배치 개수(u16)
+// 각 배치 : x, y, rotation, 최종 조각 종류, 홀드 사용 여부, 점수(int32 리틀엔디안), 액션 개수(u16), 액션 시퀀스...
 void PiecePlacementSender::Send(const Tetris& tetris, const std::vector<PiecePlacement>& placements)
 {
 	TCPClient& client = TCPClient::GetInstance();
@@ -33,7 +32,7 @@ void PiecePlacementSender::Send(const Tetris& tetris, const std::vector<PiecePla
 
 	// 전송할 메시지 크기 계산 및 바이트 벡터 준비
 	std::vector<uint8_t> bytes;
-	bytes.reserve(headerSize + placements.size() * (placementSize + 4));
+	bytes.reserve(headerSize + placements.size() * placementSize);
 
 	const Position position = currentPiece->GetPosition();
 
@@ -59,6 +58,14 @@ void PiecePlacementSender::Send(const Tetris& tetris, const std::vector<PiecePla
 		bytes.push_back(static_cast<uint8_t>(static_cast<int>(placement.position.x)));
 		bytes.push_back(static_cast<uint8_t>(static_cast<int>(placement.position.y)));
 		bytes.push_back(static_cast<uint8_t>(placement.rotation));
+		bytes.push_back(static_cast<uint8_t>(placement.pieceType));
+		bytes.push_back(static_cast<uint8_t>(placement.usedHold ? 1 : 0));
+
+		// ScoreManager가 계산한 평가 점수 (int32 리틀엔디안, 음수도 그대로 전달)
+		const uint32_t scoreBits = static_cast<uint32_t>(placement.score);
+
+		for (size_t i = 0; i < 4; i++)
+			bytes.push_back(static_cast<uint8_t>((scoreBits >> (i * 8)) & 0xFF));
 
 		// 해당 배치에 필요한 액션 개수 (리틀엔디안 2바이트)
 		const size_t actionCount = placement.actions.size();

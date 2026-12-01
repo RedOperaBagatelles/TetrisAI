@@ -98,15 +98,20 @@ def ServerLoop(dataQueue: Queue):
 
                     for placement in placements.placements:
                         actions = ", ".join(action.name for action in placement.actions)
-                        print(f"  - ({placement.x}, {placement.y}) rotation={placement.rotation} : [{actions}]")
+                        holdText = "Y" if placement.usedHold else "N"
+                        print(f"  - ({placement.x}, {placement.y}) rotation={placement.rotation} "
+                              f"piece={placement.pieceType.name} hold={holdText} score={placement.score} : [{actions}]")
 
-                    # 테스트용: 1번 게임의 배치 목록에서 인덱스를 정하고,
+                    # 테스트용: 1번 게임의 배치 목록에서 점수가 가장 높은 인덱스를 정하고,
                     # 같은 인덱스를 짝수 번호 게임에도 각각 한 번씩 실행한다.
                     if getattr(server, 'selectionPending', False) and placements.placements:
                         if server.testPlacementIndex is None:
                             # 기준은 항상 1번 게임의 배치 목록
                             if placements.gameID == 1:
-                                server.testPlacementIndex = min(20, len(placements.placements) - 1)
+                                server.testPlacementIndex = max(
+                                    range(len(placements.placements)),
+                                    key=lambda i: placements.placements[i].score,
+                                )
 
                                 # 1번보다 먼저 배치 목록이 도착한 게임도 놓치지 않도록 처리
                                 knownGameIDs = [gid for (sid, gid) in server.placementsByGameID if sid == server.sessionID]

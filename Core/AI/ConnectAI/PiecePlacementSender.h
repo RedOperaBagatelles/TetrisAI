@@ -21,7 +21,9 @@ public:
 
 	// 헤더 : 타입(1) + gameID(gameIDSize) + 현재 조각(x, y, rotation = 3, type = 1) + 홀드 조각(1) + 배치 개수(2)
 	static constexpr size_t headerSize = 1 + gameIDSize + 3 + 1 + 1 + 2;
-	static constexpr size_t placementSize = 3 + 2;
+
+	// 배치 : 위치(x, y, rotation = 3) + 조각 종류(1) + 홀드 사용 여부(1) + 점수(4) + 액션 개수(2)
+	static constexpr size_t placementSize = 3 + 1 + 1 + 4 + 2;
 
 private:
 	static constexpr uint8_t messageType = 0x02;	// possible_placements 메시지를 나타내는 식별 바이트

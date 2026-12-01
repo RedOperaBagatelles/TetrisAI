@@ -3,6 +3,7 @@
 #include "Core/GameLoop.h"
 #include "Core/BoardState.h"
 #include "Core/PiecesQueue.h"
+#include "Core/Score/ScoreManager.h"
 #include "Core/AI/Control/PiecePlacementExplorer.h"
 #include "SFML/Graphics.hpp"
 #include "Utility/Type.h"
@@ -34,7 +35,7 @@ public:
 	void Ready(int x, int y);
 	bool CreatePiece(bool isInitialPlacement = false);		// isInitialPlacement : 모든 보드가 동일한 시작 상태일 때 첫 보드의 BFS 결과를 재사용
 	void HoldPiece();
-	void RemoveLine();
+	int RemoveLine();										// 지운 줄 수를 반환 (점수 계산은 ScoreManager가 수행)
 	void RecordPiecePlaced() { boardState.RecordPiecePlaced(); }
 
 	void AddRenderRect(float x, float y, float width, float height, const sf::Color& color);	// 고스트 블록 등을 정점 버퍼에 직접 추가하는 메소드 (매 프레임 객체 생성 없음)
@@ -45,6 +46,7 @@ public:
 
 	map_size(*GetBoard())[width] { return boardState.GetBoard(); }		// 게임 보드의 2차원 배열을 반환하는 메소드
 	const BoardState& GetBoardState() const { return boardState; }
+	ScoreManager& GetScoreManager() { return scoreManager; }
 	GameCapacity GetGameID() const { return gameID; }					// 생성 순서대로 부여된 게임 ID (1~65535)
 	int GetStartX() const { return startPixelX; }			// 게임 보드의 시작 X 좌표(픽셀)를 반환하는 메소드
 	int GetStartY() const { return startPixelY; }			// 게임 보드의 시작 Y 좌표(픽셀)를 반환하는 메소드
@@ -83,6 +85,7 @@ private:
 	std::shared_ptr<class Piece> currentPiece;		// 현재 조각 객체
 
 	BoardState boardState;							// 현재 게임 보드 상태를 관리하는 객체
+	ScoreManager scoreManager;						// 게임 점수와 배치 평가 점수를 관리하는 객체
 	Window& window;									// 테트리스 게임이 속한 창 객체에 대한 참조
 	PiecesQueue piecesQueue;						// 다음에 나올 조각들의 종류를 관리하는 객체
 

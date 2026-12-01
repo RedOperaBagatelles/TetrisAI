@@ -20,10 +20,13 @@ class AIAction(IntEnum):
 # 하나의 배치(조각을 놓을 위치와 회전 상태, 도달하기 위한 행동 시퀀스)를 나타내는 클래스
 @dataclass
 class Placement:
-    x       : int            # 조각을 놓을 X 위치
-    y       : int            # 조각을 놓을 Y 위치
-    rotation: int            # 조각을 놓을 회전 상태
-    actions : List[AIAction] # 해당 위치까지 도달하기 위한 행동들의 시퀀스
+    x        : int            # 조각을 놓을 X 위치
+    y        : int            # 조각을 놓을 Y 위치
+    rotation : int            # 조각을 놓을 회전 상태
+    pieceType: PieceType      # 최종적으로 놓이는 조각 종류
+    usedHold : bool           # 해당 배치에서 홀드를 사용했는지 여부
+    score    : int            # ScoreManager가 계산한 평가 점수
+    actions  : List[AIAction] # 해당 위치까지 도달하기 위한 행동들의 시퀀스
 
 
 # 클라이언트로부터 수신한 가능한 배치 목록을 나타내는 클래스 (Core/AI/ConnectAI/PiecePlacementSender 대응)
@@ -34,8 +37,8 @@ class PossiblePlacements:
     # 헤더(1) + gameID(GameState.GAME_ID_SIZE) + 현재 조각(x, y, rotation = 3, type = 1) + 홀드 조각(1) + 배치 개수(2)
     HEADER_SIZE = 1 + GameState.GAME_ID_SIZE + 3 + 1 + 1 + 2
 
-    # 배치(위치 x, y, rotation = 3) + 액션 개수(2)
-    PLACEMENT_SIZE = 3 + 2
+    # 배치(위치 x, y, rotation = 3) + 조각 종류(1) + 홀드 사용 여부(1) + 점수(4) + 액션 개수(2)
+    PLACEMENT_SIZE = 3 + 1 + 1 + 4 + 2
 
     gameID       : int                 # 대상 게임 ID (세션 내에서 1부터 시작)
     x            : int                 # 현재 조각의 X 위치
@@ -78,12 +81,15 @@ class PossiblePlacements:
             if offset + thisClass.PLACEMENT_SIZE > len(data):
                 raise ValueError(f"배치 데이터가 끊겼습니다 : {len(data)}바이트, offset={offset}")
 
-            # 배치의 위치와 회전 상태, 액션 개수 파싱 (x, y는 부호 있는 8비트 정수)
+            # 배치의 위치/회전/최종 조각/홀드 여부/점수/액션 개수 파싱 (x, y는 부호 있는 8비트 정수)
             placementX = int.from_bytes(data[offset:offset + 1], 'little', signed=True)
             placementY = int.from_bytes(data[offset + 1:offset + 2], 'little', signed=True)
             placementRotation = data[offset + 2]
-            actionCount = int.from_bytes(data[offset + 3:offset + 5], 'little')
-            offset += 5
+            pieceType = PieceType(data[offset + 3])
+            usedHold = bool(data[offset + 4])
+            score = int.from_bytes(data[offset + 5:offset + 9], 'little', signed=True)
+            actionCount = int.from_bytes(data[offset + 9:offset + 11], 'little')
+            offset += 11
 
             if offset + actionCount > len(data):
                 raise ValueError(f"액션 데이터가 끊겼습니다 : {len(data)}바이트, offset={offset}")
@@ -92,7 +98,15 @@ class PossiblePlacements:
             actions = [AIAction(value) for value in data[offset:offset + actionCount]]
             offset += actionCount
 
-            placements.append(Placement(x=placementX, y=placementY, rotation=placementRotation, actions=actions))
+            placements.append(Placement(
+                x=placementX,
+                y=placementY,
+                rotation=placementRotation,
+                pieceType=pieceType,
+                usedHold=usedHold,
+                score=score,
+                actions=actions,
+            ))
 
         # 남은 바이트가 있으면 잘못된 메시지
         if offset != len(data):

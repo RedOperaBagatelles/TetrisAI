@@ -201,7 +201,7 @@ class GameVisualizer:
         gameText = "" if gameID is None else f"Game {gameID} "
         self.canvas.itemconfig(
             self.val_selection,
-            text=f"{gameText}#{index} ({placement.x}, {placement.y}) rot={placement.rotation} [{actions}]",
+            text=f"{gameText}#{index} ({placement.x}, {placement.y}) rot={placement.rotation} score={placement.score} [{actions}]",
         )
 
     def UpdateGameCount(self, gameCount):
