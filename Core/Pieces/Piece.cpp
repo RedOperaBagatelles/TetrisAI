@@ -265,13 +265,17 @@ void Piece::Place()
 	tetris.RecordPiecePlaced();
 
 	// 줄이 완성되었는지 검사하여 제거
-	tetris.RemoveLine();	
+	const int linesCleared = tetris.RemoveLine();
+
+	// 줄 점수 + 현재 보드 상태(높이, 구멍, 홀드 사용 여부)를 한 번에 반영
+	tetris.GetScoreManager().ApplyScore(tetris.GetBoard(), linesCleared, tetris.HasUsedHold());
+	tetris.UpdateScoreText();
 
 	std::shared_ptr<Piece> currentPiece = tetris.GetCurrentPiece();
 	currentPiece = nullptr;	// 현재 조각이 고정되었으므로 Tetris 객체의 currentPiece를 nullptr로 설정하여 새로운 조각이 생성될 수 있도록 함 
 
 	if (!tetris.CreatePiece())
-		tetris.Initialize(); // 블록 생성을 할 수 없는 경우(게임 오버) 게임 초기화
+		tetris.GameOver(); // 블록 생성을 할 수 없는 경우(게임 오버) 다른 게임이 끝날 때까지 대기
 }
 
 void Piece::RemovePieceFromBoard()
@@ -303,23 +307,27 @@ void Piece::ShowGhost()
 	while (!IsCollision(rotateShape[currentRotation], ghostPos.x, ghostPos.y + 1, true))
 		ghostPos.y++;	// 고스트 조각이 더 이상 아래로 이동할 수 없을 때까지 아래로 이동
 
-	// 현재 조각 위치 기준으로 고스트 조각의 위치에 고스트 블록을 그려줌
-	std::vector<std::shared_ptr<const sf::Drawable>> ghostBlocks;
+	// 고스트 블록을 사각형 객체 생성 없이 정점 버퍼에 직접 추가
+	constexpr int blockSize = Pieces::blockSize - Pieces::blockPadding;
+	const sf::Color& ghostColor = Pieces::colors[static_cast<int>(PieceType::Ghost)];
+	const int offsetX = tetris.GetStartX();
+	const int offsetY = tetris.GetStartY();
+
 	for (int i = 0; i < 4; i++)
 	{
-		map_size newY = ghostPos.y + i - 4;
+		const map_size newY = ghostPos.y + i - 4;
 
 		for (int j = 0; j < 4; j++)
 		{
-			map_size newX = ghostPos.x + j;
+			const map_size newX = ghostPos.x + j;
 
 			if (rotateShape[currentRotation][i][j] != 0)
 			{
-				auto ghostBlock = Pieces::GetRenderOnePices(newX, newY, PieceType::Ghost, tetris.GetStartX(), tetris.GetStartY());
-				ghostBlocks.push_back(ghostBlock);
+				tetris.AddRenderRect(
+					static_cast<float>(offsetX + (newX + 1) * Pieces::blockSize),
+					static_cast<float>(offsetY + (newY + 1) * Pieces::blockSize),
+					static_cast<float>(blockSize), static_cast<float>(blockSize), ghostColor);
 			}
 		}
 	}
-
-	tetris.AddRenderPieces(ghostBlocks);	// 고스트 블록들을 Tetris 객체에 추가하여 렌더링되도록 함
 }

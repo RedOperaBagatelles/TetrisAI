@@ -1,0 +1,58 @@
+﻿#include "ScoreManager.h"
+
+constexpr int ScoreManager::lineScores[5];
+
+void ScoreManager::Reset()
+{
+	score.store(0);
+}
+
+constexpr int ScoreManager::LineScore(int lines)
+{
+	return (lines >= 0 && lines <= 4) ? lineScores[lines] : 0;
+}
+
+ScoreManager::Metrics ScoreManager::CalculateMetrics(const map_size board[BoardState::maxHeight][BoardState::width])
+{
+	Metrics metrics;
+
+	for (int col = 0; col < BoardState::width; col++)
+	{
+		// 바닥(row 0)부터 연속으로 채워진 칸 수
+		int height = 0;
+
+		while (height < BoardState::height && board[height][col] != 0)
+			height++;
+
+		metrics.aggregateHeight += height;
+
+		// 아래쪽에 블록이 있으면서 위쪽이 빈 칸이면 구멍
+		bool hasBlockBelow = false;
+
+		for (int row = 0; row < BoardState::height; row++)
+		{
+			if (board[row][col] != 0)
+				hasBlockBelow = true;
+
+			else if (hasBlockBelow)
+				metrics.holes++;
+		}
+	}
+
+	return metrics;
+}
+
+int ScoreManager::PlaceScore(const map_size board[BoardState::maxHeight][BoardState::width], int linesCleared, bool usedHold) const
+{
+	const Metrics metrics = CalculateMetrics(board);
+
+	return LineScore(linesCleared)
+	     - aggregateHeightWeight * metrics.aggregateHeight
+	     - holesWeight * metrics.holes
+	     - (usedHold ? usedHoldWeight : 0);
+}
+
+void ScoreManager::ApplyScore(const map_size board[BoardState::maxHeight][BoardState::width], int linesCleared, bool usedHold)
+{
+	score.fetch_add(PlaceScore(board, linesCleared, usedHold));
+}
