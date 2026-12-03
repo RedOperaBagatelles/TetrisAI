@@ -18,6 +18,7 @@ struct PiecePlacement
 	PieceType pieceType = PieceType::None;	// 최종적으로 놓이는 조각의 종류 (홀드 시 현재 조각과 달라질 수 있음)
 	bool usedHold = false;			// 해당 배치에서 홀드를 사용했는지 여부
 	std::int32_t score = 0;			// ScoreManager가 계산한 평가 점수
+	map_size boardAfter[BoardState::maxHeight][BoardState::width] = {}; // 조각 배치 및 줄 제거 후 보드
 
 	std::vector<AIAction> actions;	// 현재 조각을 해당 위치에 놓기 위해 필요한 행동들의 시퀀스
 };

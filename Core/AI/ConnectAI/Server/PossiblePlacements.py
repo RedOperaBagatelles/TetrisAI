@@ -26,6 +26,7 @@ class Placement:
     pieceType: PieceType      # 최종적으로 놓이는 조각 종류
     usedHold : bool           # 해당 배치에서 홀드를 사용했는지 여부
     score    : int            # ScoreManager가 계산한 평가 점수
+    boardAfter: List[List[int]] # 조각 배치 및 줄 제거 후 보드
     actions  : List[AIAction] # 해당 위치까지 도달하기 위한 행동들의 시퀀스
 
 
@@ -37,8 +38,9 @@ class PossiblePlacements:
     # 헤더(1) + gameID(GameState.GAME_ID_SIZE) + 현재 조각(x, y, rotation = 3, type = 1) + 홀드 조각(1) + 배치 개수(2)
     HEADER_SIZE = 1 + GameState.GAME_ID_SIZE + 3 + 1 + 1 + 2
 
-    # 배치(위치 x, y, rotation = 3) + 조각 종류(1) + 홀드 사용 여부(1) + 점수(4) + 액션 개수(2)
-    PLACEMENT_SIZE = 3 + 1 + 1 + 4 + 2
+    # 위치(x, y, rotation = 3) + 조각 종류(1) + 홀드 사용 여부(1) + 점수(4) + 액션 개수(2) + 배치 후 보드 + 액션 시퀀스
+    BOARD_CELL_COUNT = GameState.BOARD_HEIGHT * GameState.BOARD_WIDTH
+    PLACEMENT_SIZE = 3 + 1 + 1 + 4 + 2 + BOARD_CELL_COUNT
 
     gameID       : int                 # 대상 게임 ID (세션 내에서 1부터 시작)
     x            : int                 # 현재 조각의 X 위치
@@ -47,6 +49,11 @@ class PossiblePlacements:
     currentPiece : PieceType           # 현재 조각의 종류
     holdPiece    : PieceType           # 홀드 조각의 종류 (HOLDING 액션으로 꺼내게 될 조각)
     placements   : List[Placement]     # 조각을 놓을 수 있는 모든 경우의 수
+
+    @classmethod
+    def Configure(cls):
+        cls.BOARD_CELL_COUNT = GameState.BOARD_HEIGHT * GameState.BOARD_WIDTH
+        cls.PLACEMENT_SIZE = 3 + 1 + 1 + 4 + 2 + cls.BOARD_CELL_COUNT
 
     # PiecePlacementSender::Send() 와 동일한 순서로 바이트를 파싱해 PossiblePlacements 객체로 변환
     @classmethod
@@ -91,6 +98,16 @@ class PossiblePlacements:
             actionCount = int.from_bytes(data[offset + 9:offset + 11], 'little')
             offset += 11
 
+            boardEnd = offset + thisClass.BOARD_CELL_COUNT
+            if boardEnd > len(data):
+                raise ValueError(f"배치 후 보드 데이터가 끊겼습니다 : {len(data)}바이트, offset={offset}")
+            flatBoard = data[offset:boardEnd]
+            boardAfter = [
+                list(flatBoard[y * GameState.BOARD_WIDTH:(y + 1) * GameState.BOARD_WIDTH])
+                for y in range(GameState.BOARD_HEIGHT)
+            ]
+            offset = boardEnd
+
             if offset + actionCount > len(data):
                 raise ValueError(f"액션 데이터가 끊겼습니다 : {len(data)}바이트, offset={offset}")
 
@@ -105,6 +122,7 @@ class PossiblePlacements:
                 pieceType=pieceType,
                 usedHold=usedHold,
                 score=score,
+                boardAfter=boardAfter,
                 actions=actions,
             ))
 

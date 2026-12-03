@@ -5,21 +5,7 @@ from TCPServer import TCPServer
 from GameState import GameState, PieceType
 from PossiblePlacements import PossiblePlacements
 from GameVisualizer import GameVisualizer
-
-# 초기 테스트 명령 대상: 짝수 번호 게임 전체 + 기존대로 1번 게임
-# 1번만 제외하고 짝수 번호만 실행시키려면 False로 바꾸면 된다.
-INITIAL_TEST_INCLUDE_GAME_ONE = True
-
-
-def GetInitialTestTargets(gameCount: int):
-    """초기 테스트 명령을 보낼 gameID 집합"""
-    targets = set(range(2, gameCount + 1, 2)) if gameCount > 0 else set()
-
-    if INITIAL_TEST_INCLUDE_GAME_ONE:
-        targets.add(1)
-
-    return targets
-
+from GeneticPolicy import GeneticPolicy
 
 def ServerLoop(dataQueue: Queue):
     """서버 메인 루프 (별도 스레드에서 실행)"""
@@ -30,47 +16,8 @@ def ServerLoop(dataQueue: Queue):
             server.Start()
             server.Accept()
 
-            # 테스트용: 연결 후 첫 조각에 대해 같은 배치 번호를 여러 게임에 한 번씩 실행
-            server.selectionPending = True
-            server.testPlacementIndex = None      # 1번 게임의 배치 목록에서 고른 인덱스
-            server.testCommandSentGameIDs = set()  # 이미 테스트 명령을 보낸 게임 (중복 실행 방지)
             server.gameCount = 0
-
-            def SendInitialTestCommand(gameID, index):
-                # 대상 게임이 아니거나 이미 보냈으면 무시
-                if gameID not in GetInitialTestTargets(server.gameCount):
-                    return
-
-                if gameID in server.testCommandSentGameIDs:
-                    return
-
-                # 해당 게임의 배치 목록이 도착해야 같은 인덱스를 실행할 수 있다.
-                known = server.placementsByGameID.get((server.sessionID, gameID))
-
-                if known is None or index >= len(known.placements):
-                    return
-
-                selected = known.placements[index]
-
-                # 선택한 배치 정보를 시각화 큐로 전달 (보드 변화는 클라이언트가 배치 후 보내는 상태로 갱신)
-                dataQueue.put({
-                    "kind": "selection",
-                    "placement": selected,
-                    "index": index,
-                    "gameID": gameID,
-                    "sessionID": server.sessionID,
-                })
-
-                try:
-                    server.SelectPathIndex(index, gameID)
-                    server.testCommandSentGameIDs.add(gameID)
-                except Exception as e:
-                    print(f"[ERROR] SelectPathIndex(gameID={gameID}, index={index}) failed: {e}")
-                    return
-
-                # 모든 대상 게임에 한 번씩 명령을 보냈으면 테스트 종료
-                if GetInitialTestTargets(server.gameCount).issubset(server.testCommandSentGameIDs):
-                    server.selectionPending = False
+            policy = GeneticPolicy()
 
             while True:
                 messageType, message = server.ReceiveMessage()
@@ -90,37 +37,26 @@ def ServerLoop(dataQueue: Queue):
                     })
                     continue
 
-                # 현재 받은 MessageType이 가능한 배치 목록인 경우 콘솔에 출력
+                # 가능한 배치에서 AI가 선택한 후보만 출력
                 if messageType == "possible_placements":
                     placements = PossiblePlacements.FromBytes(message)
 
-                    print(f"[Placements][Game {placements.gameID}] 현재 조각 {placements.currentPiece.name} ({placements.x}, {placements.y}) rotation={placements.rotation} | 홀드 조각 {placements.holdPiece.name} | 가능한 배치 {len(placements.placements)}개")
-
-                    for placement in placements.placements:
-                        actions = ", ".join(action.name for action in placement.actions)
-                        holdText = "Y" if placement.usedHold else "N"
-                        print(f"  - ({placement.x}, {placement.y}) rotation={placement.rotation} "
-                              f"piece={placement.pieceType.name} hold={holdText} score={placement.score} : [{actions}]")
-
-                    # 테스트용: 1번 게임의 배치 목록에서 점수가 가장 높은 인덱스를 정하고,
-                    # 같은 인덱스를 짝수 번호 게임에도 각각 한 번씩 실행한다.
-                    if getattr(server, 'selectionPending', False) and placements.placements:
-                        if server.testPlacementIndex is None:
-                            # 기준은 항상 1번 게임의 배치 목록
-                            if placements.gameID == 1:
-                                server.testPlacementIndex = max(
-                                    range(len(placements.placements)),
-                                    key=lambda i: placements.placements[i].score,
-                                )
-
-                                # 1번보다 먼저 배치 목록이 도착한 게임도 놓치지 않도록 처리
-                                knownGameIDs = [gid for (sid, gid) in server.placementsByGameID if sid == server.sessionID]
-
-                                for knownGameID in knownGameIDs:
-                                    SendInitialTestCommand(knownGameID, server.testPlacementIndex)
-
-                        if server.testPlacementIndex is not None:
-                            SendInitialTestCommand(placements.gameID, server.testPlacementIndex)
+                    if placements.placements:
+                        selectedIndex, probabilities = policy.Select(placements.placements)
+                        selected = placements.placements[selectedIndex]
+                        dataQueue.put({
+                            "kind": "selection",
+                            "placement": selected,
+                            "index": selectedIndex,
+                            "gameID": placements.gameID,
+                            "sessionID": server.sessionID,
+                        })
+                        server.SelectPathIndex(selectedIndex, placements.gameID, server.sessionID)
+                        print(f"[GA-NN][Game {placements.gameID}] probabilities="
+                              f"{[round(probability, 6) for probability in probabilities]} "
+                              f"selected index={selectedIndex} "
+                              f"piece={selected.pieceType.name} pos=({selected.x},{selected.y}) "
+                              f"rotation={selected.rotation} hold={selected.usedHold}")
 
                     continue
 
@@ -154,6 +90,7 @@ def ServerLoop(dataQueue: Queue):
                             int(pieceTypeCount) if pieceTypeCount is not None else None,
                             int(gameIDSize) if gameIDSize is not None else None,
                         )
+                        PossiblePlacements.Configure()
 
                         if gameIDSize is not None and int(gameIDSize) != expectedGameIDSize:
                             print(f"[WARN] gameID 크기 불일치! 클라이언트={gameIDSize}, 서버={expectedGameIDSize}")

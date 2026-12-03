@@ -123,7 +123,7 @@ class TCPServer:
         placementCount = int.from_bytes(message[-2:], 'little')
 
         for _ in range(placementCount):
-            # 배치 헤더 : 위치(x, y, rotation) + 액션 개수(2)
+            # 고정 배치 데이터 : 메타데이터 + 배치 후 보드
             placementHeader = self.ReceiveDataFromClient(PossiblePlacements.PLACEMENT_SIZE)
 
             if placementHeader is None:
@@ -131,8 +131,8 @@ class TCPServer:
 
             message.extend(placementHeader)
 
-            # 액션 개수 (리틀엔디안 2바이트, 배치 헤더의 마지막 2바이트)
-            actionCount = int.from_bytes(placementHeader[-2:], 'little')
+            # 액션 개수는 배치 메타데이터의 offset 9~10에 위치
+            actionCount = int.from_bytes(placementHeader[9:11], 'little')
 
             # 액션 시퀀스 수신
             actions = self.ReceiveDataFromClient(actionCount)

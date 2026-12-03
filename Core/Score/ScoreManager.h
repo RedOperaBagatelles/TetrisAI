@@ -13,6 +13,7 @@ public:
 	{
 		int aggregateHeight = 0;	// 열 높이의 합
 		int holes = 0;				// 블록 위에 생긴 빈 칸 수
+		int bumpiness = 0;			// 인접한 열 높이 차이의 합
 	};
 
 	static constexpr int LineScore(int lines);															// 라인 수에 따른 점수 계산 (0~4줄)
@@ -34,5 +35,6 @@ private:
 
 	static constexpr int aggregateHeightWeight = 1;
 	static constexpr int holesWeight = 10;
+	static constexpr int bumpinessWeight = 1;
 	static constexpr int usedHoldWeight = 5;
 };

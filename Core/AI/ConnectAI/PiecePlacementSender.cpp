@@ -73,6 +73,13 @@ void PiecePlacementSender::Send(const Tetris& tetris, const std::vector<PiecePla
 		bytes.push_back(static_cast<uint8_t>(actionCount & 0xFF));
 		bytes.push_back(static_cast<uint8_t>((actionCount >> 8) & 0xFF));
 
+		// 조각 배치와 줄 제거를 반영한 보드를 AI 입력으로 전달 (내부 보드 행 순서 유지)
+		for (map_size y = 0; y < BoardState::maxHeight; y++)
+		{
+			for (map_size x = 0; x < BoardState::width; x++)
+				bytes.push_back(static_cast<uint8_t>(placement.boardAfter[y][x]));
+		}
+
 		for (AIAction action : placement.actions)
 			bytes.push_back(static_cast<uint8_t>(action));
 	}
