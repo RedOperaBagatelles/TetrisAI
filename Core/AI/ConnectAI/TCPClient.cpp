@@ -292,7 +292,20 @@ void TCPClient::ReceiveLoop()
 		buffer[received] = '\0';
 		std::string message(buffer, received);
 
-		// SelectPathIndex 응답 처리
+		// Type이 StartNextGeneration인 경우 세대 전환 요청 처리
+		if (message.find("\"Type\":\"StartNextGeneration\"") != std::string::npos ||
+			message.find("\"Type\": \"StartNextGeneration\"") != std::string::npos)
+		{
+			std::uint64_t commandSessionID = 0;
+
+			// 세션 ID가 일치하면 generationResetRequested를 true로 설정하여 RunProcessActions()에서 큐를 비우고 모든 게임을 리셋
+			if (ExtractNumberField(message, "SessionID", commandSessionID) && commandSessionID == sessionID)
+				generationResetRequested = true;
+
+			continue;
+		}
+
+		// Type이 SelectPathIndex인 경우 인덱스 선택 및 액션 시퀀스 실행 처리
 		if (message.find("\"Type\":\"SelectPathIndex\"") != std::string::npos || message.find("\"Type\": \"SelectPathIndex\"") != std::string::npos)
 		{
 			try
@@ -396,6 +409,20 @@ void TCPClient::AddActions(SessionID commandSessionID, GameCapacity targetGameID
 
 void TCPClient::RunProcessActions()
 {
+	// 서버로부터 수신한 명령을 실행하는 동안 세대 전환이 요청되면 큐를 비우고 모든 게임을 리셋
+	if (generationResetRequested.exchange(false))
+	{
+		ClearPendingActions();
+
+		for (const auto& [gameID, game] : games)
+		{
+			if (game != nullptr)
+				game->Reset();
+		}
+
+		return;
+	}
+
 	// 대기 중인 명령들을 복사하여 로컬에서 처리 (큐를 비우고 잠금 해제)
 	std::deque<WaitActionCommand> commands;
 	{

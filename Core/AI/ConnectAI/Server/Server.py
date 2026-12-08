@@ -1,5 +1,5 @@
 import json
-import os
+import random
 from queue import Queue
 from threading import Thread
 from TCPServer import TCPServer
@@ -13,6 +13,10 @@ def ServerLoop(dataQueue: Queue):
 
     while True:
         policiesByGameID = {}
+        resultsByGameID = {}
+        population = []
+        generation = 0
+        rng = random.Random()
         try:
             server = TCPServer()
             server.Start()
@@ -38,6 +42,53 @@ def ServerLoop(dataQueue: Queue):
                     })
                     continue
 
+                # 현재 받은 MessageType이 게임 종료인 경우
+                if messageType == "game_over":
+                    gameID, finalScore = message
+                    
+                    # 게임 종료 메시지를 받은 gameID가 policiesByGameID에 존재하지 않으면 경고 로그를 출력하고 무시
+                    if gameID not in policiesByGameID:
+                        print(f"[WARN] Game Over from unknown gameID={gameID}; ignored")
+                        continue
+                    
+                    # 게임 종료 메시지를 받은 gameID가 이미 resultsByGameID에 존재하면 중복된 게임 종료 메시지로 간주하고 무시
+                    if gameID in resultsByGameID:
+                        continue
+
+                    resultsByGameID[gameID] = finalScore
+                    print(f"[GA] Generation {generation}: game {gameID} finished with score {finalScore} "
+                          f"({len(resultsByGameID)}/{server.gameCount})")
+
+                    # 모든 게임이 종료되었는지 확인하고, 종료되었다면 챔피언 모델을 저장하고 다음 세대를 시작
+                    if server.gameCount > 0 and len(resultsByGameID) == server.gameCount:
+                        # 승리한 게임 ID를 찾고, 해당 게임의 점수를 가져와 챔피언 모델을 저장
+                        winnerGameID = max(resultsByGameID, key=resultsByGameID.get)
+                        bestScore = resultsByGameID[winnerGameID]
+                        champion = policiesByGameID[winnerGameID].GetGenome()[:]
+                        
+                        GeneticPolicy.SaveModel(champion, generation, bestScore)
+
+                        # 다음 세대를 시작하기 위해 세대 수를 증가시키고 새로운 인구를 생성
+                        generation += 1
+                        population = GeneticPolicy.CreatePopulation(champion, rng)
+                        policiesByGameID = {
+                            gameID: GeneticPolicy(genome=population[gameID - 1])
+                            for gameID in range(1, server.gameCount + 1)
+                        }
+                        resultsByGameID = {}
+                        
+                        print(f"[GA] Champion: game {winnerGameID}, score={bestScore}. "
+                              f"Generation {generation} has {len(population)} genomes.")
+                        
+                        # 다음 세대를 시작하도록 클라이언트에게 메시지 전송
+                        server.Send(json.dumps({
+                            "Type": "StartNextGeneration",
+                            "SessionID": str(server.sessionID),
+                            "Generation": generation,
+                        }, separators=(',', ':')))
+
+                    continue
+
                 # 가능한 배치에서 AI가 선택한 후보만 출력
                 if messageType == "possible_placements":
                     placements = PossiblePlacements.FromBytes(message)
@@ -45,14 +96,8 @@ def ServerLoop(dataQueue: Queue):
                     if placements.placements:
                         gameID = placements.gameID
                         if gameID not in policiesByGameID:
-                            modelPath = os.path.join(
-                                os.path.dirname(__file__),
-                                f"genetic_policy_game_{gameID}.json",
-                            )
-                            policiesByGameID[gameID] = GeneticPolicy(
-                                model_path=modelPath,
-                                initial_model_path=GeneticPolicy.MODEL_PATH,
-                            )
+                            print(f"[WARN] No genome assigned to gameID={gameID}; placement ignored")
+                            continue
 
                         policy = policiesByGameID[gameID]
                         selectedIndex, probabilities = policy.Select(placements.placements)
@@ -68,6 +113,7 @@ def ServerLoop(dataQueue: Queue):
 
                     continue
 
+                # 현재 받은 MessageType이 게임 상태나 게임 종료가 아닌 경우, JSON 메시지로 처리
                 try:
                     request = json.loads(message)
 
@@ -80,7 +126,6 @@ def ServerLoop(dataQueue: Queue):
                         messageSize = request.get("MessageSize")
                         gameCount = int(request.get("GameCount", 1))
                         server.gameCount = gameCount
-                        policiesByGameID = {}
                         gameIDSize = request.get("GameIDSize")
 
                         # gameID는 세션 안에서 1부터 시작하므로 재접속 시 이전 세션 상태와 구분할 세션 ID를 기억
@@ -100,6 +145,20 @@ def ServerLoop(dataQueue: Queue):
                             int(gameIDSize) if gameIDSize is not None else None,
                         )
                         PossiblePlacements.Configure()
+
+                        if gameCount != GeneticPolicy.POPULATION:
+                            print(f"[WARN] GA population is {GeneticPolicy.POPULATION}, "
+                                  f"but client sent GameCount={gameCount}")
+
+                        champion, previousGeneration = GeneticPolicy.LoadModel()
+                        generation = previousGeneration + 1
+                        population = GeneticPolicy.CreatePopulation(champion, rng)
+                        policiesByGameID = {
+                            gameID: GeneticPolicy(genome=population[gameID - 1])
+                            for gameID in range(1, gameCount + 1)
+                            if gameID <= len(population)
+                        }
+                        resultsByGameID = {}
 
                         if gameIDSize is not None and int(gameIDSize) != expectedGameIDSize:
                             print(f"[WARN] gameID 크기 불일치! 클라이언트={gameIDSize}, 서버={expectedGameIDSize}")
@@ -136,8 +195,6 @@ def ServerLoop(dataQueue: Queue):
             print(f"[ERROR] Server exception: {e}")
 
         finally:
-            for policy in policiesByGameID.values():
-                policy.Save()
             try:
                 server.Close()
             except Exception:

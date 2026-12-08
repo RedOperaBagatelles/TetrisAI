@@ -12,22 +12,76 @@ except ImportError:  # NumPy가 없으면 단일 게놈 순수 Python 추론으�
 
 class GeneticPolicy:
     BOARD_CELLS = GameState.BOARD_HEIGHT * GameState.BOARD_WIDTH
-    INPUTS = BOARD_CELLS + 5  # placed board + piece, x, y, rotation, hold
-    HIDDEN = 6
-    POPULATION = 12
-    GENERATIONS = 4
-    SAVE_INTERVAL = 100
+    INPUTS = BOARD_CELLS + 5                                    # placed board + piece, x, y, rotation, hold
+    HIDDEN = 6                                                  # 은닉층 뉴런 수
+    POPULATION = 100                                            # 진화 연산에 사용할 게놈 수
+    MUTATION_RATE = 0.04                                        # 각 게놈의 유전자 변이 확률
+    MUTATION_SIGMA = 0.08                                       # 각 게놈의 유전자 변이 표준편차
     GENOME_LENGTH = HIDDEN * (INPUTS + 1) + HIDDEN + 1
     MODEL_PATH = os.path.join(os.path.dirname(__file__), "genetic_policy.json")
 
-    def __init__(self, model_path=None, initial_model_path=None):
+    def __init__(self, genome=None, model_path=None, initial_model_path=None):
         self.rng = random.Random()
-        self.population = [self._random_genome()]           # 실시간 선택에는 population[0]만 필요하므로 나머지 개체는 Evolve() 시점에 생성한다.
+        self.population = [list(genome) if genome is not None else self._random_genome()]
         self.model_path = model_path or self.MODEL_PATH
         self.initial_model_path = initial_model_path
-        self.selections_since_save = 0
-        self._load()
-        self._refresh_inference_weights()                   # 실시간 선택에서는 population[0]만 사용하므로 추론용 가중치를 한 번만 캐싱한다.
+        if genome is None:
+            self._load()
+        self._refresh_inference_weights()                   # 실시간 선택에서는 population[0]만 사용하므로 추론용 가중치를 한 번만 캐싱
+
+    # 모델를 로드하고, 게놈과 세대 수를 반환 (실패하면 (None, 0)을 반환)
+    @classmethod
+    def LoadModel(cls, path=None):
+        try:
+            with open(path or cls.MODEL_PATH, "r", encoding="utf-8") as model:
+                data = json.load(model)
+                
+            genome = data["genome"]
+            
+            if len(genome) != cls.GENOME_LENGTH:
+                return None, 0
+            
+            return [float(value) for value in genome], int(data.get("generation", 0))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None, 0
+
+    # 모델을 저장 (실패하면 경고 메시지를 출력)
+    @classmethod
+    def SaveModel(cls, genome, generation, best_score, path=None):
+        try:
+            with open(path or cls.MODEL_PATH, "w", encoding="utf-8") as model:
+                json.dump({"genome": genome, "generation": generation, "bestScore": best_score, }, model)
+                
+        except OSError as error:
+            print(f"[WARN] Could not save champion model: {error}")
+
+    # 게놈을 변이시켜 새로운 게놈을 생성
+    @classmethod
+    def Mutate(cls, genome, rng):
+        child = genome[:]
+        
+        # 각 유전자를 변이시킬 확률에 따라 가우시안 노이즈를 추가
+        for index in range(len(child)):
+            if rng.random() < cls.MUTATION_RATE:
+                child[index] += rng.gauss(0.0, cls.MUTATION_SIGMA)
+                
+        return child
+
+    # 새로운 인구를 생성 (champion이 None이면 무작위로 생성)
+    @classmethod
+    def CreatePopulation(cls, champion=None, rng=None):
+        rng = rng or random.Random()
+        
+        # champion이 None이면 무작위로 생성된 게놈으로 인구를 초기화
+        if champion is None:
+            return [cls._create_random_genome(rng) for _ in range(cls.POPULATION)]
+        
+        # champion이 주어지면, 첫 번째 게놈은 champion으로 설정하고 나머지는 변이된 게놈으로 생성
+        return [champion[:]] + [ cls.Mutate(champion, rng) for _ in range(cls.POPULATION - 1) ]
+
+    @classmethod
+    def _create_random_genome(cls, rng):
+        return [rng.uniform(-0.1, 0.1) for _ in range(cls.GENOME_LENGTH)]
 
     def _random_genome(self):
         return [self.rng.uniform(-0.1, 0.1) for _ in range(self.GENOME_LENGTH)]
@@ -146,61 +200,11 @@ class GeneticPolicy:
 
         return indexByAction[self._action_key(placements[chosen])], probabilities
 
-    # 필요할 때만 호출하는 오프라인 진화 학습 (실시간 Select 경로에서는 호출하지 않음)
-    def Evolve(self, placements):
-        if not placements:
-            return
-
-        # 오프라인 학습 시점에만 나머지 개체를 채운다.
-        while len(self.population) < self.POPULATION:
-            self.population.append(self._random_genome())
-
-        samples = [
-            (self._features(placement), placement.score / 300.0)
-            for placement in placements
-        ]
-        targetProbabilities = self._softmax([target for _, target in samples])
-        samples = [(features, target) for (features, _), target in zip(samples, targetProbabilities)]
-
-        population = self.population
-        for _ in range(self.GENERATIONS):
-            ranked = sorted(((self._loss(genome, samples), genome) for genome in population), key=lambda item: item[0])
-            parents = [genome for _, genome in ranked[:3]]
-            population = [genome[:] for genome in parents]
-            while len(population) < self.POPULATION:
-                child = self.rng.choice(parents)[:]
-                for i in range(len(child)):
-                    if self.rng.random() < 0.04:
-                        child[i] += self.rng.gauss(0.0, 0.08)
-                population.append(child)
-
-        self.population = population
-        best = min(population, key=lambda genome: self._loss(genome, samples))
-        self.population[0] = best[:]
-        self._refresh_inference_weights()
-        self.selections_since_save += 1
-        if self.selections_since_save >= self.SAVE_INTERVAL:
-            self.Save()
-
-    def Save(self):
-        if self.selections_since_save == 0:
-            return
-
-        try:
-            with open(self.model_path, "w", encoding="utf-8") as model:
-                json.dump({"genome": self.population[0]}, model)
-            self.selections_since_save = 0
-        except OSError as error:
-            print(f"[WARN] Could not save genetic policy: {error}")
+    def GetGenome(self):
+        return self.population[0]
 
     @staticmethod
     def _action_key(placement):
         return (int(placement.pieceType), placement.x, placement.y,
                 placement.rotation, bool(placement.usedHold))
 
-    def _loss(self, genome, samples):
-        if not samples:
-            return float("inf")
-        probabilities = self._probabilities(genome, samples)
-        return -sum(target * math.log(max(1e-12, probability))
-                    for probability, (_, target) in zip(probabilities, samples))

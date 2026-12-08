@@ -72,6 +72,16 @@ class TCPServer:
         if header is None:
             return None, None
 
+        # Game Over 결과: type(1) + gameID(uint16) + 최종 점수(int32)
+        if header[0] == 0x03:
+            body = self.ReceiveDataFromClient(6)
+            if body is None:
+                return None, None
+            message = header + body
+            gameID = int.from_bytes(message[1:3], 'little')
+            finalScore = int.from_bytes(message[3:7], 'little', signed=True)
+            return "game_over", (gameID, finalScore)
+
         # 첫 바이트가 GameState.MESSAGE_TYPE이면 고정 크기 게임 상태 바이너리로 보고 정확히 그 크기만큼 수신
         if header[0] == GameState.MESSAGE_TYPE:
             body = self.ReceiveDataFromClient(GameState.MESSAGE_SIZE - 1)

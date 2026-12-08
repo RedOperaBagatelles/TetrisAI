@@ -27,7 +27,7 @@ void Window::Update(float deltaTime)
     const std::string speedSuffix = " - Speed: " + std::to_string(speedMultiplier) + "x";
 
     if (IsAllGamesOver())
-        window.setTitle("Tetris - All games over! Press R to restart" + speedSuffix);
+        window.setTitle("Tetris - Generation complete, waiting for next generation" + speedSuffix);
 
     else
         window.setTitle("Tetris - FPS: " + std::to_string(static_cast<int>(fps)) + speedSuffix);
@@ -264,15 +264,6 @@ void Window::KeyBoardInput(float deltaTime)
 			continue;
 
 		const unsigned char keyCode = currentKey->GetCode();
-
-		// 모든 게임이 Game Over가 되었을 때 R 키 한 번으로 전체 리셋
-		if (keyCode == 'R')
-		{
-			if (IsAllGamesOver())
-				ResetAllGames();
-
-			continue;
-		}
 
 		// 숫자 키: 1~9는 전체 게임을 해당 배속으로, 0은 1배속으로 되돌림 (숫자 패드도 지원)
 		int pressKey = -1;

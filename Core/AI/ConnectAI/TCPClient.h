@@ -70,12 +70,13 @@ private:
 	bool isConnected = false;
 
 	std::thread receiveThread;
-	std::atomic<bool> isReceiving{ false };
-	std::atomic<bool> isExecutingActions{ false };
-	std::mutex waitActionsMutex;						// 서버로부터 수신한 명령을 대기하는 큐에 대한 동기화용 뮤텍스
-	std::deque<WaitActionCommand> waitActions;			// 서버로부터 수신한 명령을 대기하는 큐
+	std::atomic<bool> isReceiving{ false };					// 서버로부터 메시지 수신 스레드 실행 여부
+	std::atomic<bool> isExecutingActions{ false };			// 서버가 선택한 액션 시퀀스를 실행 중인지 나타내는 플래그
+	std::atomic<bool> generationResetRequested{ false };	// 서버로부터 수신한 명령을 실행하는 동안 세대 전환이 요청되면 true로 설정되어 RunProcessActions()에서 큐를 비우고 모든 게임을 리셋
+	std::mutex waitActionsMutex;							// 서버로부터 수신한 명령을 대기하는 큐에 대한 동기화용 뮤텍스
+	std::deque<WaitActionCommand> waitActions;				// 서버로부터 수신한 명령을 대기하는 큐
 
-	SessionID sessionID = 0;							// 재접속/다른 클라이언트와 구분하기 위한 세션 ID
+	SessionID sessionID = 0;								// 재접속/다른 클라이언트와 구분하기 위한 세션 ID
 	std::size_t gameCount = 0;
-	std::unordered_map<GameCapacity, Tetris*> games;	// gameID → 실제 게임 객체
+	std::unordered_map<GameCapacity, Tetris*> games;		// gameID → 실제 게임 객체
 };

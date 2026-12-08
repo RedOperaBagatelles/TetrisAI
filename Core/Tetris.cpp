@@ -93,6 +93,9 @@ void Tetris::GameOver()
 
 	isGameOver = true;
 	possiblePlacements.clear();
+
+	// 서버에 게임 종료 메시지 전송
+	GameStateSender::SendGameOver(*this);
 }
 
 void Tetris::Update(float deltaTime)
