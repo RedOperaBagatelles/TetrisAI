@@ -271,7 +271,7 @@ void Tetris::UpdatePieceUI()
 	}
 
 	// 다음 조각 큐 렌더링
-	const std::deque<PieceType>& nextPieces = piecesQueue.GetNextPieces();
+	const std::deque<PieceType> nextPieces = piecesQueue.GetNextPieces();
 	float currentYOffset = 10.0f;
 
 	for (size_t i = 0; i < nextPieces.size() && i < 5; ++i)
@@ -494,7 +494,7 @@ PieceType Tetris::GetHoldPieceType() const
 	return holdPieceType;
 }
 
-const std::deque<PieceType>& Tetris::GetNextPieces() const
+std::deque<PieceType> Tetris::GetNextPieces() const
 {
 	return piecesQueue.GetNextPieces();
 }

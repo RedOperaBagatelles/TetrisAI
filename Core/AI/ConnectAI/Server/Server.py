@@ -1,4 +1,5 @@
 import json
+import os
 from queue import Queue
 from threading import Thread
 from TCPServer import TCPServer
@@ -11,13 +12,13 @@ def ServerLoop(dataQueue: Queue):
     """서버 메인 루프 (별도 스레드에서 실행)"""
 
     while True:
+        policiesByGameID = {}
         try:
             server = TCPServer()
             server.Start()
             server.Accept()
 
             server.gameCount = 0
-            policy = GeneticPolicy()
 
             while True:
                 messageType, message = server.ReceiveMessage()
@@ -42,6 +43,18 @@ def ServerLoop(dataQueue: Queue):
                     placements = PossiblePlacements.FromBytes(message)
 
                     if placements.placements:
+                        gameID = placements.gameID
+                        if gameID not in policiesByGameID:
+                            modelPath = os.path.join(
+                                os.path.dirname(__file__),
+                                f"genetic_policy_game_{gameID}.json",
+                            )
+                            policiesByGameID[gameID] = GeneticPolicy(
+                                model_path=modelPath,
+                                initial_model_path=GeneticPolicy.MODEL_PATH,
+                            )
+
+                        policy = policiesByGameID[gameID]
                         selectedIndex, probabilities = policy.Select(placements.placements)
                         selected = placements.placements[selectedIndex]
                         dataQueue.put({
@@ -52,11 +65,6 @@ def ServerLoop(dataQueue: Queue):
                             "sessionID": server.sessionID,
                         })
                         server.SelectPathIndex(selectedIndex, placements.gameID, server.sessionID)
-                        print(f"[GA-NN][Game {placements.gameID}] probabilities="
-                              f"{[round(probability, 6) for probability in probabilities]} "
-                              f"selected index={selectedIndex} "
-                              f"piece={selected.pieceType.name} pos=({selected.x},{selected.y}) "
-                              f"rotation={selected.rotation} hold={selected.usedHold}")
 
                     continue
 
@@ -72,6 +80,7 @@ def ServerLoop(dataQueue: Queue):
                         messageSize = request.get("MessageSize")
                         gameCount = int(request.get("GameCount", 1))
                         server.gameCount = gameCount
+                        policiesByGameID = {}
                         gameIDSize = request.get("GameIDSize")
 
                         # gameID는 세션 안에서 1부터 시작하므로 재접속 시 이전 세션 상태와 구분할 세션 ID를 기억
@@ -127,6 +136,8 @@ def ServerLoop(dataQueue: Queue):
             print(f"[ERROR] Server exception: {e}")
 
         finally:
+            for policy in policiesByGameID.values():
+                policy.Save()
             try:
                 server.Close()
             except Exception:

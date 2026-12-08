@@ -62,7 +62,7 @@ AIOutputData AIOutput::GetOutputData() const
 
 	data.holdPiece = tetris.GetHoldPieceType();
 
-	const std::deque<PieceType>& nextPieces = tetris.GetNextPieces();
+	const std::deque<PieceType> nextPieces = tetris.GetNextPieces();
 
 	for (size_t i = 0; i < PiecesQueue::queueSize && i < nextPieces.size(); i++)
 		data.nextPieces[i] = nextPieces[i];

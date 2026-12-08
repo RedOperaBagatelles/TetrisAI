@@ -4,6 +4,8 @@
 #include "Utility/Type.h"
 
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -16,6 +18,14 @@
 
 class Tetris;
 
+// 서버로부터 수신한 명령을 대기하는 구조체
+struct WaitActionCommand
+{
+	SessionID sessionID;
+	GameCapacity gameID;
+	std::vector<std::string> actionNames;
+};
+
 class TCPClient : public GameLoop
 {
 public:
@@ -26,6 +36,8 @@ public:
 	TCPClient& operator=(const TCPClient&) = delete;
 
 	void Initialize() override;
+	void RunProcessActions();													// 서버로부터 수신한 명령을 게임 객체를 소유한 메인 스레드에서 실행하는 메소드
+	void ClearPendingActions();													// 서버로부터 수신한 명령 큐를 비우는 메소드
 	bool IsConnected() const;													// 서버 연결 결과를 반환하는 메소드
 
 	void SendMessage(const std::string& message) const;							// 서버로 텍스트(JSON) 메시지를 전송하는 메소드
@@ -48,7 +60,8 @@ private:
 	bool CheckConnect(std::string_view message) const;		// 서버와 연결되었는지 확인하는 메소드
 
 	void ReceiveLoop();										// 수신 루프
-	void ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, const std::vector<std::string>& actionNames);
+	void AddActions(SessionID commandSessionID, GameCapacity targetGameID, std::vector<std::string> actionNames);				// 서버로부터 수신한 명령을 대기 큐에 추가하는 메소드
+	void ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, const std::vector<std::string>& actionNames);	// 서버로부터 수신한 명령을 실제 게임 객체에서 실행하는 메소드
 
 	SOCKET sock = INVALID_SOCKET;
 
@@ -59,6 +72,8 @@ private:
 	std::thread receiveThread;
 	std::atomic<bool> isReceiving{ false };
 	std::atomic<bool> isExecutingActions{ false };
+	std::mutex waitActionsMutex;						// 서버로부터 수신한 명령을 대기하는 큐에 대한 동기화용 뮤텍스
+	std::deque<WaitActionCommand> waitActions;			// 서버로부터 수신한 명령을 대기하는 큐
 
 	SessionID sessionID = 0;							// 재접속/다른 클라이언트와 구분하기 위한 세션 ID
 	std::size_t gameCount = 0;

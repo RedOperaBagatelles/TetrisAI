@@ -3,14 +3,17 @@
 #include <random>
 
 std::deque<PieceType> PiecesQueue::sharedPieces;
+std::mutex PiecesQueue::sharedPiecesMutex;
 
 PiecesQueue::PiecesQueue()
 {
+	std::lock_guard<std::mutex> lock(sharedPiecesMutex);
 	EnsurePieces(queueSize);
 }
 
 PieceType PiecesQueue::GetPiece()
 {
+	std::lock_guard<std::mutex> lock(sharedPiecesMutex);
 	EnsurePieces(pieceIndex + queueSize);
 
 	const PieceType piece = sharedPieces[pieceIndex++];
@@ -19,12 +22,13 @@ PieceType PiecesQueue::GetPiece()
 	return piece;
 }
 
-const std::deque<PieceType>& PiecesQueue::GetNextPieces() const
+std::deque<PieceType> PiecesQueue::GetNextPieces() const
 {
+	std::lock_guard<std::mutex> lock(sharedPiecesMutex);
 	// 다음 조각 큐에서 현재 보드가 소비할 다음 순서까지(QueueSize)의 조각들을 확보
 	EnsurePieces(pieceIndex + queueSize);
 
-	nextPieces.clear();
+	std::deque<PieceType> nextPieces;
 
 	for (size_t i = pieceIndex; i < pieceIndex + queueSize; i++)
 		nextPieces.push_back(sharedPieces[i]);
@@ -34,6 +38,7 @@ const std::deque<PieceType>& PiecesQueue::GetNextPieces() const
 
 void PiecesQueue::Reset()
 {
+	std::lock_guard<std::mutex> lock(sharedPiecesMutex);
 	pieceIndex = 0;
 	EnsurePieces(queueSize);
 }

@@ -13,7 +13,7 @@ int main()
 
 	// 생성할 테트리스 개수만 지정하면 한 창 안에 모든 보드가 배치된다.
 	// 각 보드는 생성 순서대로 gameID(1부터 시작)를 부여받는다.
-	auto games = window.CreateTetris(100);
+	auto games = window.CreateTetris(1000);
 
     TCPClient::GetInstance().SetGames(games);
     TCPClient::GetInstance().Initialize();

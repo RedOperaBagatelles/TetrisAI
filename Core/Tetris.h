@@ -53,7 +53,7 @@ public:
 
 	std::shared_ptr<Piece> GetCurrentPiece() const;
 	PieceType GetHoldPieceType() const;						// 현재 홀드 중인 조각의 종류를 반환하는 메소드
-	const std::deque<PieceType>& GetNextPieces() const;		// 대기 중인 모든 조각의 종류를 반환하는 메소드
+	std::deque<PieceType> GetNextPieces() const;		// 대기 중인 조각 목록을 복사해 반환
 	const bool HasUsedHold() const { return hasUsedHold; }	// 해당 턴에 홀드를 사용했는지 여부를 반환하는 메소드
 
 	const std::vector<PiecePlacement>& GetPossiblePlacements() const { return possiblePlacements; }	// 현재 조각으로 둘 수 있는 모든 경우의 수를 반환하는 메소드

@@ -12,6 +12,7 @@
 #include <string_view>
 #include <thread>
 #include <chrono>
+#include <utility>
 #include <vector>
 #include <memory>
 
@@ -371,7 +372,7 @@ void TCPClient::ReceiveLoop()
 							}
 
 							if (!actionNames.empty())
-								ExecuteActions(static_cast<SessionID>(commandSessionID), static_cast<GameCapacity>(targetGameID), actionNames);
+								AddActions(static_cast<SessionID>(commandSessionID), static_cast<GameCapacity>(targetGameID), std::move(actionNames));
 						}
 					}
 				}
@@ -385,6 +386,32 @@ void TCPClient::ReceiveLoop()
 			continue;
 		}
 	}
+}
+
+void TCPClient::AddActions(SessionID commandSessionID, GameCapacity targetGameID, std::vector<std::string> actionNames)
+{
+	std::lock_guard<std::mutex> lock(waitActionsMutex);
+	waitActions.push_back({ commandSessionID, targetGameID, std::move(actionNames) });
+}
+
+void TCPClient::RunProcessActions()
+{
+	// 대기 중인 명령들을 복사하여 로컬에서 처리 (큐를 비우고 잠금 해제)
+	std::deque<WaitActionCommand> commands;
+	{
+		std::lock_guard<std::mutex> lock(waitActionsMutex);
+		commands.swap(waitActions);
+	}
+
+	// 큐에 있는 명령들을 순서대로 실행
+	for (const WaitActionCommand& command : commands)
+		ExecuteActions(command.sessionID, command.gameID, command.actionNames);
+}
+
+void TCPClient::ClearPendingActions()
+{
+	std::lock_guard<std::mutex> lock(waitActionsMutex);
+	waitActions.clear();
 }
 
 void TCPClient::ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, const std::vector<std::string>& actionNames)

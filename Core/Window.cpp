@@ -1,6 +1,7 @@
 ﻿#include "Window.h"
 
 #include "Pieces/Piece.h"
+#include "Core/AI/ConnectAI/TCPClient.h"
 
 #include <algorithm>
 
@@ -18,6 +19,9 @@ void Window::Initialize()
 
 void Window::Update(float deltaTime)
 {
+	// 수신 스레드가 큐에 넣은 명령은 게임 객체를 소유한 메인 스레드에서 적용
+	TCPClient::GetInstance().RunProcessActions();
+
     // FPS 측정 및 창 제목 갱신
     float fps = 1.0f / deltaTime;
     const std::string speedSuffix = " - Speed: " + std::to_string(speedMultiplier) + "x";
@@ -169,6 +173,8 @@ Tetris& Window::CreateTetris(int x, int y)
 
 void Window::ResetAllGames()
 {
+	TCPClient::GetInstance().ClearPendingActions();
+
     for (const auto& game : games)
         game->Reset();
 
