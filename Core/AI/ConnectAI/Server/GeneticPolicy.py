@@ -14,9 +14,12 @@ class GeneticPolicy:
     BOARD_CELLS = GameState.BOARD_HEIGHT * GameState.BOARD_WIDTH
     INPUTS = BOARD_CELLS + 5                                    # placed board + piece, x, y, rotation, hold
     HIDDEN = 6                                                  # 은닉층 뉴런 수
-    POPULATION = 100                                            # 진화 연산에 사용할 게놈 수
-    MUTATION_RATE = 0.04                                        # 각 게놈의 유전자 변이 확률
-    MUTATION_SIGMA = 0.08                                       # 각 게놈의 유전자 변이 표준편차
+    POPULATION = 100                                            # population_size가 주어지지 않았을 때 사용하는 기본 게놈 수
+    ELITE_COUNT = 5                                             # 다음 세대에 원본을 보존할 상위 게놈 수 (그룹 수)
+    SMALL_MUTATION_RATE = 0.02                                  # 작은 변이의 유전자별 변이 확률
+    SMALL_MUTATION_SIGMA = 0.04                                 # 작은 변이의 가우시안 표준편차
+    LARGE_MUTATION_RATE = 0.08                                  # 큰 변이의 유전자별 변이 확률
+    LARGE_MUTATION_SIGMA = 0.16                                 # 큰 변이의 가우시안 표준편차
     GENOME_LENGTH = HIDDEN * (INPUTS + 1) + HIDDEN + 1
     MODEL_PATH = os.path.join(os.path.dirname(__file__), "genetic_policy.json")
 
@@ -29,55 +32,108 @@ class GeneticPolicy:
             self._load()
         self._refresh_inference_weights()                   # 실시간 선택에서는 population[0]만 사용하므로 추론용 가중치를 한 번만 캐싱
 
-    # 모델를 로드하고, 게놈과 세대 수를 반환 (실패하면 (None, 0)을 반환)
+    # 모델을 로드하고, 엘리트 게놈 목록과 세대 수를 반환
     @classmethod
     def LoadModel(cls, path=None):
         try:
             with open(path or cls.MODEL_PATH, "r", encoding="utf-8") as model:
                 data = json.load(model)
                 
-            genome = data["genome"]
+            genomes = data.get("elites")
             
-            if len(genome) != cls.GENOME_LENGTH:
-                return None, 0
+            if not genomes:
+                legacyGenome = data.get("genome")
+                genomes = [legacyGenome] if legacyGenome else []
+
+            elites = [
+                [float(value) for value in genome]
+                for genome in genomes[:cls.ELITE_COUNT]
+                if len(genome) == cls.GENOME_LENGTH
+            ]
             
-            return [float(value) for value in genome], int(data.get("generation", 0))
+            return elites or None, int(data.get("generation", 0))
+        
         except (OSError, ValueError, KeyError, TypeError):
             return None, 0
 
     # 모델을 저장 (실패하면 경고 메시지를 출력)
     @classmethod
-    def SaveModel(cls, genome, generation, best_score, path=None):
+    def SaveModel(cls, elites, generation, best_score, path=None):
         try:
             with open(path or cls.MODEL_PATH, "w", encoding="utf-8") as model:
-                json.dump({"genome": genome, "generation": generation, "bestScore": best_score, }, model)
+                json.dump({
+                    "genome": elites[0],
+                    "elites": elites,
+                    "generation": generation,
+                    "bestScore": best_score,
+                }, model)
                 
         except OSError as error:
             print(f"[WARN] Could not save champion model: {error}")
 
-    # 게놈을 변이시켜 새로운 게놈을 생성
+    # 지정한 강도의 변이를 적용해 자손 게놈을 생성
     @classmethod
-    def Mutate(cls, genome, rng):
+    def Mutate(cls, genome, rng, large=False):
         child = genome[:]
-        
-        # 각 유전자를 변이시킬 확률에 따라 가우시안 노이즈를 추가
+        rate = cls.LARGE_MUTATION_RATE if large else cls.SMALL_MUTATION_RATE
+        sigma = cls.LARGE_MUTATION_SIGMA if large else cls.SMALL_MUTATION_SIGMA
         for index in range(len(child)):
-            if rng.random() < cls.MUTATION_RATE:
-                child[index] += rng.gauss(0.0, cls.MUTATION_SIGMA)
-                
+            if rng.random() < rate:
+                child[index] += rng.gauss(0.0, sigma)
         return child
 
-    # 새로운 인구를 생성 (champion이 None이면 무작위로 생성)
+    # 엘리트와 큰/작은 변이 자손으로 다음 세대의 인구를 생성
+    # population_size가 주어지면 그 크기만큼 생성하고, 엘리트(그룹)별 크기를 최대 1개 차이로 균등하게 나눈다.
     @classmethod
-    def CreatePopulation(cls, champion=None, rng=None):
+    def CreatePopulation(cls, elites=None, generation=1, rng=None, population_size=None):
         rng = rng or random.Random()
-        
-        # champion이 None이면 무작위로 생성된 게놈으로 인구를 초기화
-        if champion is None:
-            return [cls._create_random_genome(rng) for _ in range(cls.POPULATION)]
-        
-        # champion이 주어지면, 첫 번째 게놈은 champion으로 설정하고 나머지는 변이된 게놈으로 생성
-        return [champion[:]] + [ cls.Mutate(champion, rng) for _ in range(cls.POPULATION - 1) ]
+        populationSize = cls.POPULATION if population_size is None else int(population_size)
+
+        if populationSize <= 0:
+            return []
+
+        if not elites:
+            return [cls._create_random_genome(rng) for _ in range(populationSize)]
+
+        groupCount = max(1, min(cls.ELITE_COUNT, populationSize))
+        baseGroupSize = populationSize // groupCount
+        extraGroups = populationSize % groupCount              # 앞쪽 그룹부터 1개씩 더 배정한다.
+
+        elites = [genome[:] for genome in elites[:cls.ELITE_COUNT]]
+        if not elites:
+            return [cls._create_random_genome(rng) for _ in range(populationSize)]
+
+        # 엘리트 수가 그룹 수보다 적으면(예: 이전 버전 저장 파일) 챔피언 변이로 부족한 부모를 채운다.
+        while len(elites) < groupCount:
+            elites.append(cls.Mutate(elites[0], rng, large=False))
+
+        population = []
+        for eliteIndex in range(groupCount):
+            elite = elites[eliteIndex]
+            groupSize = baseGroupSize + (1 if eliteIndex < extraGroups else 0)
+            offspringCount = groupSize - 1
+
+            population.append(elite[:])
+
+            if offspringCount <= 0:
+                continue
+
+            # 자손을 큰/작은 변이로 최대한 절반씩 나누고, 그룹/세대에 따라 순서를 번갈아 배치한다.
+            largeCount = (offspringCount + 1) // 2
+            if (eliteIndex + generation) % 2:
+                largeCount = offspringCount - largeCount
+
+            smallCount = offspringCount - largeCount
+            if largeCount <= smallCount:
+                population.extend(cls.Mutate(elite, rng, large=True) for _ in range(largeCount))
+                population.extend(cls.Mutate(elite, rng, large=False) for _ in range(smallCount))
+            else:
+                population.extend(cls.Mutate(elite, rng, large=False) for _ in range(smallCount))
+                population.extend(cls.Mutate(elite, rng, large=True) for _ in range(largeCount))
+
+        if len(population) != populationSize:
+            raise RuntimeError(f"Invalid next generation size: {len(population)} (expected {populationSize})")
+        return population
 
     @classmethod
     def _create_random_genome(cls, rng):

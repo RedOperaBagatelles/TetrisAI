@@ -8,7 +8,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <algorithm>
-#include <functional>
 #include <vector>
 #include <memory>
 
@@ -44,13 +43,37 @@ public:
 	static const sf::Font& GetFont();	// 글꼴 객체를 반환하는 정적 메소드 (한 번만 로드)	
 
 private:
+	struct GroupBounds
+	{
+		int groupID = 0;
+		float left = 0.0f;
+		float top = 0.0f;
+		float right = 0.0f;
+		float bottom = 0.0f;
+		sf::Color color;
+	};
+
 	static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 	void FitGamesToWindow();											// 생성된 모든 게임 보드가 창 안에 들어오도록 카메라(View)를 조정하는 메소드
+
+	int GetGroupCount() const;											// 현재 게임들이 속한 그룹 개수를 반환
+	static sf::Color GetGroupColor(int groupID);						// 그룹별로 구분되는 색상을 반환
+	void UpdateGroupOverlay();											// 그룹 영역(반투명 사각형)과 범례 텍스트를 갱신
+	void DrawGroupOverlayText();										// 화면 좌표계에서 그룹 범례/라벨을 그리는 메소드
 
 	sf::RenderWindow window{ sf::VideoMode({width, height}), "Tetris" };
 	std::vector<const sf::Drawable*> renderTargets;						// 해당 프레임에 그릴 객체들의 포인터 (객체 수명은 Tetris가 관리)
 	std::vector<std::unique_ptr<Tetris>> games;							// 창에서 관리하는 테트리스 게임들
 	Keyboard keyboard;													// 키보드 입력 시스템 객체
+
+	// 그룹 영역(Unreal Blueprint 주석 스타일의 반투명 사각형) 렌더링용 데이터
+	sf::View gameView;													// 월드 좌표를 그릴 때 사용하는 카메라
+	float gameViewScale = 1.0f;										// 월드 1픽셀이 화면에서 차지하는 비율
+	sf::VertexArray groupVertices{ sf::PrimitiveType::Triangles };		// 그룹 영역의 채움/테두리 정점 (매 프레임 재사용)
+	std::vector<GroupBounds> groupBounds;								// 화면에 그릴 그룹 영역 목록
+	std::vector<std::unique_ptr<sf::Text>> groupLegendTexts;			// 각 그룹 영역 위에 표시할 제목 텍스트
+	std::size_t groupLabelGameCount = 0;								// 그룹 제목 문자열을 마지막으로 갱신한 게임 수
+	bool showGroupLegend = false;										// 그룹 제목을 그릴 상단 공간을 예약할지 여부
 
 	HWND hWnd = nullptr;
 	WNDPROC originalWndProc = nullptr;

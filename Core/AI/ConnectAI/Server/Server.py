@@ -61,24 +61,31 @@ def ServerLoop(dataQueue: Queue):
 
                     # 모든 게임이 종료되었는지 확인하고, 종료되었다면 챔피언 모델을 저장하고 다음 세대를 시작
                     if server.gameCount > 0 and len(resultsByGameID) == server.gameCount:
-                        # 승리한 게임 ID를 찾고, 해당 게임의 점수를 가져와 챔피언 모델을 저장
-                        winnerGameID = max(resultsByGameID, key=resultsByGameID.get)
-                        bestScore = resultsByGameID[winnerGameID]
-                        champion = policiesByGameID[winnerGameID].GetGenome()[:]
-                        
-                        GeneticPolicy.SaveModel(champion, generation, bestScore)
+                        # 점수 상위 5개 게놈을 엘리트로 보존
+                        rankedGameIDs = sorted(
+                            resultsByGameID,
+                            key=resultsByGameID.get,
+                            reverse=True,
+                        )[:GeneticPolicy.ELITE_COUNT]
+                        elites = [policiesByGameID[gameID].GetGenome()[:] for gameID in rankedGameIDs]
+                        bestScore = resultsByGameID[rankedGameIDs[0]]
+                        GeneticPolicy.SaveModel(elites, generation, bestScore)
 
-                        # 다음 세대를 시작하기 위해 세대 수를 증가시키고 새로운 인구를 생성
+                        # 다음 세대를 시작하기 위해 세대 수를 증가시키고, 현재 게임 수만큼 인구를 생성
                         generation += 1
-                        population = GeneticPolicy.CreatePopulation(champion, rng)
+                        population = GeneticPolicy.CreatePopulation(elites, generation, rng, server.gameCount)
                         policiesByGameID = {
                             gameID: GeneticPolicy(genome=population[gameID - 1])
-                            for gameID in range(1, server.gameCount + 1)
+                            for gameID in range(1, min(server.gameCount, len(population)) + 1)
                         }
-                        resultsByGameID = {}
                         
-                        print(f"[GA] Champion: game {winnerGameID}, score={bestScore}. "
-                              f"Generation {generation} has {len(population)} genomes.")
+                        eliteSummary = [
+                            (rank + 1, gameID, resultsByGameID[gameID])
+                            for rank, gameID in enumerate(rankedGameIDs)
+                        ]
+                        
+                        print(f"[GA] Top {len(rankedGameIDs)}: " f"{eliteSummary}; "f"generation {generation} has {len(population)} genomes.")
+                        resultsByGameID = {}
                         
                         # 다음 세대를 시작하도록 클라이언트에게 메시지 전송
                         server.Send(json.dumps({
@@ -146,19 +153,15 @@ def ServerLoop(dataQueue: Queue):
                         )
                         PossiblePlacements.Configure()
 
-                        if gameCount != GeneticPolicy.POPULATION:
-                            print(f"[WARN] GA population is {GeneticPolicy.POPULATION}, "
-                                  f"but client sent GameCount={gameCount}")
-
-                        champion, previousGeneration = GeneticPolicy.LoadModel()
+                        elites, previousGeneration = GeneticPolicy.LoadModel()
                         generation = previousGeneration + 1
-                        population = GeneticPolicy.CreatePopulation(champion, rng)
+                        population = GeneticPolicy.CreatePopulation(elites, generation, rng, gameCount)
                         policiesByGameID = {
                             gameID: GeneticPolicy(genome=population[gameID - 1])
-                            for gameID in range(1, gameCount + 1)
-                            if gameID <= len(population)
+                            for gameID in range(1, min(gameCount, len(population)) + 1)
                         }
                         resultsByGameID = {}
+                        print(f"[GA] Generation {generation}: {len(population)} genomes "f"for {server.gameCount} games")
 
                         if gameIDSize is not None and int(gameIDSize) != expectedGameIDSize:
                             print(f"[WARN] gameID 크기 불일치! 클라이언트={gameIDSize}, 서버={expectedGameIDSize}")

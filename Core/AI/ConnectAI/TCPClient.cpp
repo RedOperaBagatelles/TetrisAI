@@ -239,13 +239,11 @@ bool TCPClient::CheckConnect(std::string_view message) const
 	if (message.empty())
 		return false;
 
-	auto expectedRoot = std::make_unique<Json>();
-	expectedRoot->AddChild(std::make_unique<Json>("Type", "ConnectionCheck"));
-	expectedRoot->AddChild(std::make_unique<Json>("Status", "Response"));
-
-	std::string expectedStr = Json::ToString(expectedRoot.get());
-
-	return message == expectedStr;
+	const bool hasType = message.find("\"Type\":\"ConnectionCheck\"") != std::string_view::npos ||
+						 message.find("\"Type\": \"ConnectionCheck\"") != std::string_view::npos;
+	const bool hasStatus = message.find("\"Status\":\"Response\"") != std::string_view::npos ||
+						   message.find("\"Status\": \"Response\"") != std::string_view::npos;
+	return hasType && hasStatus;
 }
 
 void TCPClient::StartReceiveThread()
@@ -298,7 +296,7 @@ void TCPClient::ReceiveLoop()
 		{
 			std::uint64_t commandSessionID = 0;
 
-			// 세션 ID가 일치하면 generationResetRequested를 true로 설정하여 RunProcessActions()에서 큐를 비우고 모든 게임을 리셋
+			// 세션 ID가 일치하면 세대 레이아웃 갱신 후 모든 게임을 리셋
 			if (ExtractNumberField(message, "SessionID", commandSessionID) && commandSessionID == sessionID)
 				generationResetRequested = true;
 

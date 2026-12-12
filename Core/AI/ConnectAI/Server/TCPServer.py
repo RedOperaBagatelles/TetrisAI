@@ -273,7 +273,6 @@ class TCPServer:
             "ActionCount": len(selected.actions),
             "Actions": [action.name for action in selected.actions]
         }
-
         self.Send(json.dumps(response, separators=(',', ':')))
 
     # 클라이언트 및 서버 소켓 종료 메소드

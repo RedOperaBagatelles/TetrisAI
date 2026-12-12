@@ -4,12 +4,37 @@
 #include "Core/AI/ConnectAI/TCPClient.h"
 
 #include <algorithm>
+#include <array>
+#include <limits>
+#include <string>
+
+namespace
+{
+	// 재사용하는 정점 버퍼에 사각형 하나를 추가한다.
+	void AddRect(sf::VertexArray& vertices, float x, float y, float rectWidth, float rectHeight, const sf::Color& color)
+	{
+		const float right = x + rectWidth;
+		const float bottom = y + rectHeight;
+
+		vertices.append(sf::Vertex{ { x, y }, color });
+		vertices.append(sf::Vertex{ { x, bottom }, color });
+		vertices.append(sf::Vertex{ { right, bottom }, color });
+		vertices.append(sf::Vertex{ { x, y }, color });
+		vertices.append(sf::Vertex{ { right, bottom }, color });
+		vertices.append(sf::Vertex{ { right, y }, color });
+	}
+}
 
 Window* Window::instance = nullptr;
 
 void Window::Initialize()
 {
     hWnd = static_cast<HWND>(window.getNativeHandle());
+    gameView = window.getDefaultView();
+
+    // clear()는 메모리를 해제하지 않으므로 그룹 영역 정점 버퍼도 미리 충분한 크기를 확보해 둔다.
+    groupVertices.resize(1024);
+    groupVertices.clear();
 
     // SFML 창의 Win32 WndProc를 서브클래싱해 키보드 메시지를 직접 수신
     instance = this;
@@ -36,6 +61,12 @@ void Window::Update(float deltaTime)
     const float gameDeltaTime = deltaTime * static_cast<float>(speedMultiplier);
 
     KeyBoardInput(gameDeltaTime);
+
+    // 그룹 영역은 게임 보드들보다 먼저 그려야 보드 뒤쪽 배경처럼 보인다.
+    UpdateGroupOverlay();
+
+    if (groupVertices.getVertexCount() > 0)
+        AddRenderTarget(groupVertices);
 
     for (const auto& game : games)
         game->Update(gameDeltaTime);
@@ -101,8 +132,17 @@ bool Window::Render()
 
     window.clear();
 
+    // 월드 좌표(게임 보드/그룹 영역)를 먼저 그린 뒤, 화면 좌표로 그룹 범례를 덧그린다.
+    window.setView(gameView);
+
     for (const auto* renderTarget : renderTargets)
         window.draw(*renderTarget);
+
+    if (!groupBounds.empty())
+    {
+        window.setView(window.getDefaultView());
+        DrawGroupOverlayText();
+    }
 
     window.display();
 
@@ -124,23 +164,30 @@ std::vector<std::reference_wrapper<Tetris>> Window::CreateTetris(int count)
     if (count <= 0)
         return createdGames;
 
-    // 창 공간을 가장 잘 활용하는 열 개수를 찾음
-    // 열 수를 1~N까지 바꿔 보며 보드가 가장 크게 보이는(스케일이 가장 큰) 배치를 선택한다.
-    int bestColumns = 1;
+    // 그룹 수는 GA 엘리트 수(GeneticPolicy.ELITE_COUNT)를 따르고,
+    // 게임 수에 맞춰 그룹당 게임 수를 균등하게 나눈다 (100개 → 20개씩 5그룹, 1000개 → 200개씩 5그룹).
+    const int groupCount = std::max(1, std::min(Tetris::groupCount, count));
+    const int baseGroupSize = count / groupCount;
+    const int extraGames = count % groupCount;
+    const int largestGroup = baseGroupSize + (extraGames > 0 ? 1 : 0);
+
+    // 같은 그룹이 화면에서 하나의 직사각형 영역으로 보이도록 그룹별 세로 띠(band)를 만들고,
+    // 띠 너비를 1~게임 수까지 바꿔 보며 보드가 가장 크게 보이는 배치를 선택한다.
+    int bestBandWidth = 1;
     float bestScale = 0.0f;
 
-    for (int columns = 1; columns <= count; ++columns)
+    for (int bandWidth = 1; bandWidth <= largestGroup; ++bandWidth)
     {
-        const int rows = (count + columns - 1) / columns;
+        const int rows = (largestGroup + bandWidth - 1) / bandWidth;
+        const int columns = groupCount * bandWidth;
         const float contentWidth = static_cast<float>(columns * gameAreaPixelWidth + (columns - 1) * horizontalGap + 2 * margin);
         const float contentHeight = static_cast<float>(rows * gameAreaPixelHeight + (rows - 1) * verticalGap + 2 * margin);
         const float scale = std::min(static_cast<float>(width) / contentWidth, static_cast<float>(height) / contentHeight);
 
-		// 현재 열 수에서의 스케일이 이전까지의 최적 스케일보다 크면 최적 배치를 갱신
         if (scale > bestScale)
         {
             bestScale = scale;
-            bestColumns = columns;
+            bestBandWidth = bandWidth;
         }
     }
 
@@ -149,11 +196,30 @@ std::vector<std::reference_wrapper<Tetris>> Window::CreateTetris(int count)
 
     for (int i = 0; i < count; ++i)
     {
-		// 현재 보드의 위치 계산
-        const int x = margin + (i % bestColumns) * (gameAreaPixelWidth + horizontalGap);
-        const int y = margin + (i / bestColumns) * (gameAreaPixelHeight + verticalGap);
+        // 앞쪽 그룹부터 1개씩 더 배분해 전체 게임 수를 그룹별로 균등하게 나눈다.
+        int groupIndex = 0;
+        int indexInGroup = i;
 
-        createdGames.push_back(CreateTetris(x, y));
+        for (int group = 0; group < groupCount; ++group)
+        {
+            const int groupSize = baseGroupSize + (group < extraGames ? 1 : 0);
+
+            if (indexInGroup < groupSize)
+                break;
+
+            indexInGroup -= groupSize;
+            ++groupIndex;
+        }
+
+        const int column = groupIndex * bestBandWidth + (indexInGroup % bestBandWidth);
+        const int row = indexInGroup / bestBandWidth;
+
+        const int x = margin + column * (gameAreaPixelWidth + horizontalGap);
+        const int y = margin + row * (gameAreaPixelHeight + verticalGap);
+
+        Tetris& game = CreateTetris(x, y);
+        game.SetGroupID(groupIndex + 1);
+        createdGames.push_back(game);
     }
 
     // 선택된 배치의 전체 보드가 한 창 안에 보이도록 뷰를 조정
@@ -192,7 +258,11 @@ void Window::FitGamesToWindow()
 {
     if (games.empty())
     {
-        window.setView(window.getDefaultView());
+        gameView = window.getDefaultView();
+        window.setView(gameView);
+        gameViewScale = 1.0f;
+        showGroupLegend = false;
+        groupBounds.clear();
         renderTargets.reserve(8);
         return;
     }
@@ -218,12 +288,25 @@ void Window::FitGamesToWindow()
 
     const float contentWidth = right - left;
     const float contentHeight = bottom - top;
+
+    // 각 그룹 영역 위에 제목을 그릴 공간을 화면 상단에 확보한다.
+    showGroupLegend = GetGroupCount() > 0;
+    constexpr float legendHeight = 28.0f;
+    const float reservedLegendHeight = showGroupLegend ? legendHeight : 0.0f;
+    const float availableHeight = static_cast<float>(height) - reservedLegendHeight;
+
     const float scale = std::min(static_cast<float>(width) / contentWidth,
-                                 static_cast<float>(height) / contentHeight);
+                                 availableHeight / contentHeight);
 
     sf::View view;
-    view.setCenter({ (left + right) / 2.0f, (top + bottom) / 2.0f });
     view.setSize({ static_cast<float>(width) / scale, static_cast<float>(height) / scale });
+
+    // 범례 영역만큼 월드 콘텐츠를 아래로 내려서 겹치지 않게 한다.
+    const float centerY = (top + bottom) / 2.0f - (reservedLegendHeight / 2.0f) / scale;
+    view.setCenter({ (left + right) / 2.0f, centerY });
+
+    gameView = view;
+    gameViewScale = scale;
     window.setView(view);
 
     // 보드가 화면에서 이보다 작아지면 읽을 수 없는 HUD/텍스트를 아예 만들지 않는다.
@@ -235,6 +318,182 @@ void Window::FitGamesToWindow()
 
     // 매 프레임 clear()되지만 용량은 유지되므로 미리 확보해 재할당을 막는다.
     renderTargets.reserve(games.size() * 3 + 8);
+}
+
+int Window::GetGroupCount() const
+{
+    int groupCount = 0;
+
+    for (const auto& game : games)
+        groupCount = std::max(groupCount, game->GetGroupID());
+
+    return groupCount;
+}
+
+sf::Color Window::GetGroupColor(int groupID)
+{
+    // 서로 구분하기 쉬운 색상 팔레트 (그룹이 8개를 넘으면 순환)
+    static constexpr std::array<sf::Color, 8> colors =
+    {
+        sf::Color(255, 138, 61),    // orange
+        sf::Color(92, 205, 122),    // green
+        sf::Color(88, 160, 255),    // blue
+        sf::Color(196, 128, 255),   // purple
+        sf::Color(255, 208, 80),    // yellow
+        sf::Color(255, 102, 138),   // pink
+        sf::Color(80, 220, 220),    // cyan
+        sf::Color(180, 184, 190),   // gray
+    };
+
+    if (groupID <= 0)
+        return sf::Color::White;
+
+    return colors[static_cast<std::size_t>(groupID - 1) % colors.size()];
+}
+
+void Window::UpdateGroupOverlay()
+{
+    groupVertices.clear();
+    groupBounds.clear();
+
+    const int groupCount = GetGroupCount();
+
+    if (groupCount <= 0)
+    {
+        groupLegendTexts.clear();
+        groupLabelGameCount = 0;
+        return;
+    }
+
+    // 그룹 수나 게임 수가 바뀔 때만 텍스트 객체/문자열을 다시 만든다.
+    if (static_cast<int>(groupLegendTexts.size()) != groupCount || groupLabelGameCount != games.size())
+    {
+        groupLegendTexts.clear();
+        groupLegendTexts.reserve(groupCount);
+        groupLabelGameCount = games.size();
+
+        for (int groupID = 1; groupID <= groupCount; ++groupID)
+        {
+            // 그룹에 실제로 속한 게임들의 gameID 범위를 라벨로 표시한다.
+            int firstGame = 0;
+            int lastGame = 0;
+
+            for (const auto& game : games)
+            {
+                if (game->GetGroupID() != groupID)
+                    continue;
+
+                const int gameNumber = static_cast<int>(game->GetGameID());
+
+                if (firstGame == 0 || gameNumber < firstGame)
+                    firstGame = gameNumber;
+
+                if (gameNumber > lastGame)
+                    lastGame = gameNumber;
+            }
+
+            auto legend = std::make_unique<sf::Text>(Window::GetFont());
+            legend->setCharacterSize(14);
+            legend->setFillColor(GetGroupColor(groupID));
+            legend->setString(
+                "Group " + std::to_string(groupID) +
+                " (" + std::to_string(firstGame) + "-" + std::to_string(lastGame) + ")");
+            groupLegendTexts.push_back(std::move(legend));
+        }
+    }
+
+    constexpr float padding = 6.0f;
+
+    // 테두리는 화면 기준 약 2px가 되도록 월드 좌표로 환산한다.
+    const float borderThickness = 2.0f / std::max(0.0001f, gameViewScale);
+
+    for (int groupID = 1; groupID <= groupCount; ++groupID)
+    {
+        GroupBounds bounds;
+        bounds.groupID = groupID;
+        bounds.left = std::numeric_limits<float>::max();
+        bounds.top = std::numeric_limits<float>::max();
+        bounds.right = std::numeric_limits<float>::lowest();
+        bounds.bottom = std::numeric_limits<float>::lowest();
+
+        for (const auto& game : games)
+        {
+            if (game->GetGroupID() != groupID)
+                continue;
+
+            bounds.left = std::min(bounds.left, static_cast<float>(game->GetStartX()));
+            bounds.top = std::min(bounds.top, static_cast<float>(game->GetStartY()));
+            bounds.right = std::max(bounds.right, static_cast<float>(game->GetStartX() + gameAreaPixelWidth));
+            bounds.bottom = std::max(bounds.bottom, static_cast<float>(game->GetStartY() + gameAreaPixelHeight));
+        }
+
+        if (bounds.right < bounds.left)
+            continue;
+
+        bounds.left -= padding;
+        bounds.top -= padding;
+        bounds.right += padding;
+        bounds.bottom += padding;
+        bounds.color = GetGroupColor(groupID);
+
+        // Unreal Blueprint 주석처럼 옅은 반투명 채움 + 또렷한 테두리를 그린다.
+        const sf::Color fillColor(bounds.color.r, bounds.color.g, bounds.color.b, 26);
+        const sf::Color borderColor(bounds.color.r, bounds.color.g, bounds.color.b, 180);
+
+        const float rectWidth = bounds.right - bounds.left;
+        const float rectHeight = bounds.bottom - bounds.top;
+
+        AddRect(groupVertices, bounds.left, bounds.top, rectWidth, rectHeight, fillColor);
+        AddRect(groupVertices, bounds.left, bounds.top, rectWidth, borderThickness, borderColor);
+        AddRect(groupVertices, bounds.left, bounds.bottom - borderThickness, rectWidth, borderThickness, borderColor);
+        AddRect(groupVertices, bounds.left, bounds.top, borderThickness, rectHeight, borderColor);
+        AddRect(groupVertices, bounds.right - borderThickness, bounds.top, borderThickness, rectHeight, borderColor);
+
+        groupBounds.push_back(bounds);
+    }
+}
+
+void Window::DrawGroupOverlayText()
+{
+    if (!showGroupLegend || groupBounds.empty())
+        return;
+
+    // 월드 좌표를 화면 좌표로 변환 (View가 전체 창을 채우므로 비율만 곱하면 된다)
+    const sf::Vector2f viewSize = gameView.getSize();
+    const sf::Vector2f viewCenter = gameView.getCenter();
+    const float scaleX = static_cast<float>(width) / viewSize.x;
+
+    const auto worldToScreenX = [&](float x)
+    {
+        return (x - viewCenter.x) * scaleX + static_cast<float>(width) / 2.0f;
+    };
+
+    constexpr float legendHeight = 28.0f;
+    constexpr float labelY = 6.0f;
+
+    sf::RectangleShape background({ static_cast<float>(width), legendHeight });
+    background.setFillColor(sf::Color(12, 12, 15, 220));
+    window.draw(background);
+
+    // 각 그룹 영역의 바로 위에 그룹 제목을 붙여, 어떤 보드 묶음인지 바로 알 수 있게 한다.
+    for (const GroupBounds& bounds : groupBounds)
+    {
+        const int textIndex = bounds.groupID - 1;
+
+        if (textIndex < 0 || textIndex >= static_cast<int>(groupLegendTexts.size()))
+            continue;
+
+        const float labelX = worldToScreenX(bounds.left + 6.0f);
+
+        sf::RectangleShape swatch({ 12.0f, 12.0f });
+        swatch.setPosition({ labelX, labelY + 1.0f });
+        swatch.setFillColor(bounds.color);
+        window.draw(swatch);
+
+        sf::Text& text = *groupLegendTexts[textIndex];
+        text.setPosition({ labelX + 18.0f, labelY - 2.0f });
+        window.draw(text);
+    }
 }
 
 void Window::KeyBoardInput(float deltaTime)

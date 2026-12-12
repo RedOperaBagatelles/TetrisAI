@@ -48,12 +48,17 @@ public:
 	const BoardState& GetBoardState() const { return boardState; }
 	ScoreManager& GetScoreManager() { return scoreManager; }
 	GameCapacity GetGameID() const { return gameID; }					// 생성 순서대로 부여된 게임 ID (1~65535)
+
+	static constexpr int groupCount = 5;					// GeneticPolicy.ELITE_COUNT와 값을 맞춰야 하며, 그룹당 게임 수는 창에 생성된 전체 게임 수에 맞춰 나눔
+	void SetGroupID(int id) { groupID = id; }				// Window가 게임 배치 시 그룹 ID를 지정
+	int GetGroupID() const { return groupID; }				// 화면 표시용 그룹 ID (0이면 그룹 없음)
+
 	int GetStartX() const { return startPixelX; }			// 게임 보드의 시작 X 좌표(픽셀)를 반환하는 메소드
 	int GetStartY() const { return startPixelY; }			// 게임 보드의 시작 Y 좌표(픽셀)를 반환하는 메소드
 
 	std::shared_ptr<Piece> GetCurrentPiece() const;
 	PieceType GetHoldPieceType() const;						// 현재 홀드 중인 조각의 종류를 반환하는 메소드
-	std::deque<PieceType> GetNextPieces() const;		// 대기 중인 조각 목록을 복사해 반환
+	std::deque<PieceType> GetNextPieces() const;			// 대기 중인 조각 목록을 복사해 반환
 	const bool HasUsedHold() const { return hasUsedHold; }	// 해당 턴에 홀드를 사용했는지 여부를 반환하는 메소드
 
 	const std::vector<PiecePlacement>& GetPossiblePlacements() const { return possiblePlacements; }	// 현재 조각으로 둘 수 있는 모든 경우의 수를 반환하는 메소드
@@ -90,6 +95,7 @@ private:
 	PiecesQueue piecesQueue;						// 다음에 나올 조각들의 종류를 관리하는 객체
 
 	GameCapacity gameID = invalidGameID;			// 생성 순서대로 부여되는 고유 ID (세션 내에서 1~65535)
+	int groupID = 0;								// 화면 표시용 그룹 ID (0이면 그룹 없음)
 	PieceType holdPieceType = PieceType::None;		// 현재 hold한 조각의 종류
 
 	int startPixelX = 0;							// 보드의 화면상 시작 X 좌표 (픽셀 단위이므로 map_size를 사용하지 않음)
