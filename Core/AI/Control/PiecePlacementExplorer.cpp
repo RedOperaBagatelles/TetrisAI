@@ -80,6 +80,7 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 				placement.pieceType = current.currentPiece;
 				placement.usedHold = current.hasUsedHold;
 				placement.score = tetris.GetScoreManager().PlaceScore(boardAfter, linesCleared, current.hasUsedHold);
+				BoardState::CopyBoard(placement.boardAfter, boardAfter);
 				placement.actions = BuildActions(nodes, currentIndex);
 
 				results.push_back(std::move(placement));

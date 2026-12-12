@@ -72,6 +72,16 @@ class TCPServer:
         if header is None:
             return None, None
 
+        # Game Over 결과: type(1) + gameID(uint16) + 최종 점수(int32)
+        if header[0] == 0x03:
+            body = self.ReceiveDataFromClient(6)
+            if body is None:
+                return None, None
+            message = header + body
+            gameID = int.from_bytes(message[1:3], 'little')
+            finalScore = int.from_bytes(message[3:7], 'little', signed=True)
+            return "game_over", (gameID, finalScore)
+
         # 첫 바이트가 GameState.MESSAGE_TYPE이면 고정 크기 게임 상태 바이너리로 보고 정확히 그 크기만큼 수신
         if header[0] == GameState.MESSAGE_TYPE:
             body = self.ReceiveDataFromClient(GameState.MESSAGE_SIZE - 1)
@@ -123,7 +133,7 @@ class TCPServer:
         placementCount = int.from_bytes(message[-2:], 'little')
 
         for _ in range(placementCount):
-            # 배치 헤더 : 위치(x, y, rotation) + 액션 개수(2)
+            # 고정 배치 데이터 : 메타데이터 + 배치 후 보드
             placementHeader = self.ReceiveDataFromClient(PossiblePlacements.PLACEMENT_SIZE)
 
             if placementHeader is None:
@@ -131,8 +141,8 @@ class TCPServer:
 
             message.extend(placementHeader)
 
-            # 액션 개수 (리틀엔디안 2바이트, 배치 헤더의 마지막 2바이트)
-            actionCount = int.from_bytes(placementHeader[-2:], 'little')
+            # 액션 개수는 배치 메타데이터의 offset 9~10에 위치
+            actionCount = int.from_bytes(placementHeader[9:11], 'little')
 
             # 액션 시퀀스 수신
             actions = self.ReceiveDataFromClient(actionCount)
@@ -263,7 +273,6 @@ class TCPServer:
             "ActionCount": len(selected.actions),
             "Actions": [action.name for action in selected.actions]
         }
-
         self.Send(json.dumps(response, separators=(',', ':')))
 
     # 클라이언트 및 서버 소켓 종료 메소드

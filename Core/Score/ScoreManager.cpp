@@ -1,5 +1,7 @@
 ﻿#include "ScoreManager.h"
 
+#include <cstdlib>
+
 constexpr int ScoreManager::lineScores[5];
 
 void ScoreManager::Reset()
@@ -15,6 +17,7 @@ constexpr int ScoreManager::LineScore(int lines)
 ScoreManager::Metrics ScoreManager::CalculateMetrics(const map_size board[BoardState::maxHeight][BoardState::width])
 {
 	Metrics metrics;
+	int columnHeights[BoardState::width] = {};
 
 	for (int col = 0; col < BoardState::width; col++)
 	{
@@ -24,6 +27,7 @@ ScoreManager::Metrics ScoreManager::CalculateMetrics(const map_size board[BoardS
 		while (height < BoardState::height && board[height][col] != 0)
 			height++;
 
+		columnHeights[col] = height;
 		metrics.aggregateHeight += height;
 
 		// 아래쪽에 블록이 있으면서 위쪽이 빈 칸이면 구멍
@@ -39,6 +43,10 @@ ScoreManager::Metrics ScoreManager::CalculateMetrics(const map_size board[BoardS
 		}
 	}
 
+	// 인접한 열 높이 차이의 합 (표면이 울퉁불퉁할수록 큰 값)
+	for (int col = 1; col < BoardState::width; col++)
+		metrics.bumpiness += std::abs(columnHeights[col] - columnHeights[col - 1]);
+
 	return metrics;
 }
 
@@ -49,6 +57,7 @@ int ScoreManager::PlaceScore(const map_size board[BoardState::maxHeight][BoardSt
 	return LineScore(linesCleared)
 	     - aggregateHeightWeight * metrics.aggregateHeight
 	     - holesWeight * metrics.holes
+	     - bumpinessWeight * metrics.bumpiness
 	     - (usedHold ? usedHoldWeight : 0);
 }
 

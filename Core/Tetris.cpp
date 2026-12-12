@@ -21,6 +21,7 @@
 #include <deque>
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 std::vector<PiecePlacement> Tetris::initialPlace;	// 모든 보드는 Ready() 직후 상태가 동일하므로 첫 보드의 BFS 결과를 재사용한다.
 bool Tetris::hasInitialPlace = false;
@@ -93,6 +94,9 @@ void Tetris::GameOver()
 
 	isGameOver = true;
 	possiblePlacements.clear();
+
+	// 서버에 게임 종료 메시지 전송
+	GameStateSender::SendGameOver(*this);
 }
 
 void Tetris::Update(float deltaTime)
@@ -181,16 +185,6 @@ void Tetris::Ready(int x, int y)
 	RebuildWallVertices();
 	renderVertices->clear();
 
-	const auto board = boardState.GetBoard();
-
-	// 테스트용 맵 데이터 설정
-	board[0][0] = 1;	// I
-	board[0][1] = 2;	// J
-	board[0][2] = 3;	// L
-	board[0][3] = 4;	// O
-	board[0][4] = 5;	// S
-	board[0][5] = 6;	// T
-	board[0][6] = 7;	// Z
 	boardState.RecalculateBoardHeight();
 
 	CreatePiece(true);
@@ -271,7 +265,7 @@ void Tetris::UpdatePieceUI()
 	}
 
 	// 다음 조각 큐 렌더링
-	const std::deque<PieceType>& nextPieces = piecesQueue.GetNextPieces();
+	const std::deque<PieceType> nextPieces = piecesQueue.GetNextPieces();
 	float currentYOffset = 10.0f;
 
 	for (size_t i = 0; i < nextPieces.size() && i < 5; ++i)
@@ -494,7 +488,7 @@ PieceType Tetris::GetHoldPieceType() const
 	return holdPieceType;
 }
 
-const std::deque<PieceType>& Tetris::GetNextPieces() const
+std::deque<PieceType> Tetris::GetNextPieces() const
 {
 	return piecesQueue.GetNextPieces();
 }

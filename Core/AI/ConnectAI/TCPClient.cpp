@@ -12,6 +12,7 @@
 #include <string_view>
 #include <thread>
 #include <chrono>
+#include <utility>
 #include <vector>
 #include <memory>
 
@@ -238,13 +239,11 @@ bool TCPClient::CheckConnect(std::string_view message) const
 	if (message.empty())
 		return false;
 
-	auto expectedRoot = std::make_unique<Json>();
-	expectedRoot->AddChild(std::make_unique<Json>("Type", "ConnectionCheck"));
-	expectedRoot->AddChild(std::make_unique<Json>("Status", "Response"));
-
-	std::string expectedStr = Json::ToString(expectedRoot.get());
-
-	return message == expectedStr;
+	const bool hasType = message.find("\"Type\":\"ConnectionCheck\"") != std::string_view::npos ||
+						 message.find("\"Type\": \"ConnectionCheck\"") != std::string_view::npos;
+	const bool hasStatus = message.find("\"Status\":\"Response\"") != std::string_view::npos ||
+						   message.find("\"Status\": \"Response\"") != std::string_view::npos;
+	return hasType && hasStatus;
 }
 
 void TCPClient::StartReceiveThread()
@@ -291,7 +290,20 @@ void TCPClient::ReceiveLoop()
 		buffer[received] = '\0';
 		std::string message(buffer, received);
 
-		// SelectPathIndex 응답 처리
+		// Type이 StartNextGeneration인 경우 세대 전환 요청 처리
+		if (message.find("\"Type\":\"StartNextGeneration\"") != std::string::npos ||
+			message.find("\"Type\": \"StartNextGeneration\"") != std::string::npos)
+		{
+			std::uint64_t commandSessionID = 0;
+
+			// 세션 ID가 일치하면 세대 레이아웃 갱신 후 모든 게임을 리셋
+			if (ExtractNumberField(message, "SessionID", commandSessionID) && commandSessionID == sessionID)
+				generationResetRequested = true;
+
+			continue;
+		}
+
+		// Type이 SelectPathIndex인 경우 인덱스 선택 및 액션 시퀀스 실행 처리
 		if (message.find("\"Type\":\"SelectPathIndex\"") != std::string::npos || message.find("\"Type\": \"SelectPathIndex\"") != std::string::npos)
 		{
 			try
@@ -371,7 +383,7 @@ void TCPClient::ReceiveLoop()
 							}
 
 							if (!actionNames.empty())
-								ExecuteActions(static_cast<SessionID>(commandSessionID), static_cast<GameCapacity>(targetGameID), actionNames);
+								AddActions(static_cast<SessionID>(commandSessionID), static_cast<GameCapacity>(targetGameID), std::move(actionNames));
 						}
 					}
 				}
@@ -385,6 +397,46 @@ void TCPClient::ReceiveLoop()
 			continue;
 		}
 	}
+}
+
+void TCPClient::AddActions(SessionID commandSessionID, GameCapacity targetGameID, std::vector<std::string> actionNames)
+{
+	std::lock_guard<std::mutex> lock(waitActionsMutex);
+	waitActions.push_back({ commandSessionID, targetGameID, std::move(actionNames) });
+}
+
+void TCPClient::RunProcessActions()
+{
+	// 서버로부터 수신한 명령을 실행하는 동안 세대 전환이 요청되면 큐를 비우고 모든 게임을 리셋
+	if (generationResetRequested.exchange(false))
+	{
+		ClearPendingActions();
+
+		for (const auto& [gameID, game] : games)
+		{
+			if (game != nullptr)
+				game->Reset();
+		}
+
+		return;
+	}
+
+	// 대기 중인 명령들을 복사하여 로컬에서 처리 (큐를 비우고 잠금 해제)
+	std::deque<WaitActionCommand> commands;
+	{
+		std::lock_guard<std::mutex> lock(waitActionsMutex);
+		commands.swap(waitActions);
+	}
+
+	// 큐에 있는 명령들을 순서대로 실행
+	for (const WaitActionCommand& command : commands)
+		ExecuteActions(command.sessionID, command.gameID, command.actionNames);
+}
+
+void TCPClient::ClearPendingActions()
+{
+	std::lock_guard<std::mutex> lock(waitActionsMutex);
+	waitActions.clear();
 }
 
 void TCPClient::ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, const std::vector<std::string>& actionNames)
