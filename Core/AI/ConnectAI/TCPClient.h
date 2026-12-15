@@ -75,6 +75,12 @@ private:
 	std::atomic<bool> generationResetRequested{ false };	// 서버로부터 수신한 명령을 실행하는 동안 세대 전환이 요청되면 true로 설정되어 RunProcessActions()에서 큐를 비우고 모든 게임을 리셋
 	std::mutex waitActionsMutex;							// 서버로부터 수신한 명령을 대기하는 큐에 대한 동기화용 뮤텍스
 	std::deque<WaitActionCommand> waitActions;				// 서버로부터 수신한 명령을 대기하는 큐
+	std::deque<WaitActionCommand> pendingCommands;			// 아직 실행하지 못한 명령 (프레임당 예산만큼만 처리하고 나머지는 다음 프레임으로)
+
+	// 세대 전환 시 1000개 게임을 한 프레임에 몰아 리셋하면 긴 프레임이 생기므로 여러 프레임에 나눠 처리한다.
+	std::vector<Tetris*> pendingResetGames;					// 이번 세대 전환에서 리셋할 게임 목록
+	std::size_t pendingResetIndex = 0;						// 다음에 리셋할 위치
+	bool isResettingGeneration = false;						// 세대 전환 리셋을 진행 중인지 여부
 
 	SessionID sessionID = 0;								// 재접속/다른 클라이언트와 구분하기 위한 세션 ID
 	std::size_t gameCount = 0;

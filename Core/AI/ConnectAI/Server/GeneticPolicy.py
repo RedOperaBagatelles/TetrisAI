@@ -4,11 +4,41 @@ import os
 import random
 
 from GameState import GameState
+from PossiblePlacements import PossiblePlacements, PIECE_CELLS
 
 try:
     import numpy as np
 except ImportError:  # NumPy가 없으면 단일 게놈 순수 Python 추론으로 폴백
     np = None
+
+# (조각 종류, 회전) -> 조각이 차지하는 4칸 오프셋을 NumPy 인덱싱 테이블로 캐싱한다.
+# 유효하지 않은 조합은 valid=False 로 표시해 느린 경로(보드 재구성)로 보낸다.
+_PIECE_OFFSET_TABLE = None
+
+
+def _get_piece_offset_table():
+    global _PIECE_OFFSET_TABLE
+
+    if _PIECE_OFFSET_TABLE is not None:
+        return _PIECE_OFFSET_TABLE
+
+    size = max(int(pieceType) for pieceType, _ in PIECE_CELLS) + 2
+    syTable = np.full((size, 4, 4), -1, dtype=np.int64)
+    sxTable = np.full((size, 4, 4), -1, dtype=np.int64)
+    validTable = np.zeros((size, 4), dtype=bool)
+
+    for (pieceType, rotation), cells in PIECE_CELLS.items():
+        pieceIndex = int(pieceType)
+        if len(cells) != 4:
+            continue
+        for k, (sy, sx) in enumerate(cells):
+            syTable[pieceIndex, rotation, k] = sy
+            sxTable[pieceIndex, rotation, k] = sx
+        validTable[pieceIndex, rotation] = True
+
+    _PIECE_OFFSET_TABLE = (syTable, sxTable, validTable)
+    return _PIECE_OFFSET_TABLE
+
 
 class GeneticPolicy:
     BOARD_CELLS = GameState.BOARD_HEIGHT * GameState.BOARD_WIDTH
@@ -234,7 +264,94 @@ class GeneticPolicy:
         total = sum(exponents)
         return [value / total for value in exponents]
 
-    def Select(self, placements):
+    # 후보 배치 전체의 특징 행렬을 NumPy로 한 번에 구성한다.
+    # 후보 보드는 (배치 전 보드 + 조각 스탬프 + 필요 시 줄 제거)로 만들어지므로,
+    # 줄이 지워지지 않는 대부분의 후보는 배치 전 보드를 복사한 뒤 조각이 차지하는 칸만 덮어쓰면 된다.
+    def _build_feature_matrix(self, placements, boardBefore):
+        height = GameState.BOARD_HEIGHT
+        width = GameState.BOARD_WIDTH
+        cells = height * width
+        count = len(placements)
+
+        base = np.asarray(boardBefore, dtype=np.int64)
+        baseNonZeroPerRow = np.count_nonzero(base, axis=1)
+        baseFlat = base.reshape(-1).astype(np.float64) / 7.0
+
+        # 배치 전 보드에 이미 가득 찬 줄이 있으면(정상 게임에서는 발생하지 않음)
+        # 모든 후보를 느린 경로로 보내 줄 제거 결과를 정확히 재현한다.
+        baseHasFullRow = bool(np.any(baseNonZeroPerRow >= width))
+
+        # 후보 메타데이터를 NumPy 배열로 모아 조각 스탬프를 한 번에 계산한다.
+        pieceTypes = np.fromiter((int(p.pieceType) for p in placements), dtype=np.int64, count=count)
+        xs = np.fromiter((p.x for p in placements), dtype=np.int64, count=count)
+        ys = np.fromiter((p.y for p in placements), dtype=np.int64, count=count)
+        rotationsRaw = np.fromiter((p.rotation for p in placements), dtype=np.int64, count=count)
+        rotations = rotationsRaw % 4
+
+        syTable, sxTable, validTable = _get_piece_offset_table()
+        valid = validTable[pieceTypes, rotations]          # (N,)
+        sy = syTable[pieceTypes, rotations]                # (N, 4): 조각 4칸의 행 오프셋
+        sx = sxTable[pieceTypes, rotations]                # (N, 4): 조각 4칸의 열 오프셋
+
+        boardY = height - (ys[:, None] + sy + 1)           # (N, 4): 보드 행 좌표
+        boardX = xs[:, None] + sx                          # (N, 4): 보드 열 좌표
+
+        inBounds = (
+            valid[:, None]
+            & (boardY >= 0) & (boardY < height)
+            & (boardX >= 0) & (boardX < width)
+        )
+
+        # 조각이 닿는 줄마다 칸 수를 세어 줄이 가득 차는 후보를 판별한다.
+        rowCounts = (
+            (boardY[:, :, None] == np.arange(height)[None, None, :]) & inBounds[:, :, None]
+        ).sum(axis=1)                                      # (N, height)
+
+        clearsLine = (
+            ((baseNonZeroPerRow[None, :] + rowCounts) >= width) & (rowCounts > 0)
+        ).any(axis=1)
+
+        if baseHasFullRow:
+            clearsLine[:] = True
+
+        boards = np.tile(baseFlat, (count, 1))
+
+        # 줄이 지워지지 않는 후보는 조각이 차지하는 칸만 덮어쓴다.
+        stampMask = inBounds & ~clearsLine[:, None]
+        flatIndex = boardY * width + boardX
+        candidateIndex = np.nonzero(stampMask)[0]
+        cellIndex = flatIndex[stampMask]
+        boards[candidateIndex, cellIndex] = pieceTypes[candidateIndex] / 7.0
+
+        slowIndices = np.nonzero(clearsLine)[0]
+
+        # 줄이 지워지는 소수 후보만 보드를 직접 재구성해 특징을 채운다.
+        for index in slowIndices:
+            board = [row[:] for row in boardBefore]
+            value = int(pieceTypes[index])
+
+            for k in range(4):
+                if not inBounds[index, k]:
+                    continue
+                board[boardY[index, k]][boardX[index, k]] = value
+
+            PossiblePlacements.ClearFullLines(board)
+            boards[index, :cells] = np.asarray(
+                [cell for row in board for cell in row], dtype=np.float64
+            ) / 7.0
+
+        features = np.empty((count, cells + 5), dtype=np.float64)
+        features[:, :cells] = boards
+        features[:, cells] = pieceTypes / 7.0
+        features[:, cells + 1] = xs / max(1, width - 1)
+        features[:, cells + 2] = ys / max(1, height - 1)
+        features[:, cells + 3] = rotationsRaw / 3.0
+        features[:, cells + 4] = np.fromiter(
+            (float(p.usedHold) for p in placements), dtype=np.float64, count=count
+        )
+        return features
+
+    def Select(self, placements, boardBefore=None):
         if not placements:
             return 0, []
 
@@ -243,9 +360,24 @@ class GeneticPolicy:
         for index, placement in enumerate(placements):
             indexByAction.setdefault(self._action_key(placement), index)
 
-        # 실시간 선택 경로: 진화 연산 없이 저장된 최선 게놈으로 한 번만 추론한다.
-        featureRows = [self._features(placement) for placement in placements]
-        logits = self._forward_logits(featureRows)
+        # 실시간 선택 경로: 저장된 최선 게놈으로 한 번만 추론한다.
+        if np is not None and boardBefore is not None:
+            featureMatrix = self._build_feature_matrix(placements, boardBefore)
+            logits = self._forward_logits(featureMatrix)
+        else:
+            # NumPy가 없거나 보드가 주어지지 않은 경우의 폴백: 후보 보드를 직접 재구성한다.
+            if boardBefore is not None:
+                for placement in placements:
+                    board = [row[:] for row in boardBefore]
+                    PossiblePlacements.ApplyPiece(
+                        board, placement.pieceType, placement.x, placement.y, placement.rotation
+                    )
+                    PossiblePlacements.ClearFullLines(board)
+                    placement.boardAfter = board
+
+            featureRows = [self._features(placement) for placement in placements]
+            logits = self._forward_logits(featureRows)
+
         probabilities = self._softmax_flat(logits)
 
         if np is not None:

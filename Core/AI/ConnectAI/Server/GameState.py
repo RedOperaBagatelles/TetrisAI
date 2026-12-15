@@ -30,6 +30,7 @@ class PieceState:
 class GameState:
     BOARD_HEIGHT = 23           # Tetris::maxHeight (height + topMarginBlock + 1)
     BOARD_WIDTH = 10            # Tetris::width
+    PLAYFIELD_HEIGHT = 20       # BoardState::height (줄 제거 대상이 되는 실제 플레이 영역 높이)
     NEXT_PIECE_QUEUE_SIZE = 5   # PiecesQueue::queueSize
 
     MESSAGE_TYPE = 0x01  # AIOutput::messageType (game_state 메시지 식별 바이트)
@@ -49,6 +50,8 @@ class GameState:
     def Configure(cls, boardWidth: int, boardHeight: int, nextPieceQueueSize: int, pieceTypeCount: Optional[int] = None, gameIDSize: Optional[int] = None) -> None:
         cls.BOARD_WIDTH = boardWidth
         cls.BOARD_HEIGHT = boardHeight
+        # maxHeight = 플레이 영역 높이 + 상단 여백(2) + 1 이므로 플레이 영역 높이를 복원한다.
+        cls.PLAYFIELD_HEIGHT = max(1, boardHeight - 3)
         cls.NEXT_PIECE_QUEUE_SIZE = nextPieceQueueSize
 
         if gameIDSize is not None:

@@ -12,7 +12,7 @@ std::map<GameCapacity, std::vector<uint8_t>> PiecePlacementSender::pendingMessag
 
 // 전송되는 바이트 ex (gameID = 1) :
 // 헤더 : type = 0x02, gameID(u16), 현재 조각(x, y, rotation), 현재 조각 종류, 홀드 조각 종류, 배치 개수(u16)
-// 각 배치 : x, y, rotation, 최종 조각 종류, 홀드 사용 여부, 점수(int32 리틀엔디안), 액션 개수(u16), 액션 시퀀스...
+// 각 배치 : x, y, rotation, 최종 조각 종류, 홀드 사용 여부, 점수(int32 리틀엔디안), 액션 개수(u16), 액션 시퀀스... (서버는 직전 게임 상태의 보드에 이 배치를 적용해 동일한 보드를 재구성)
 void PiecePlacementSender::Send(const Tetris& tetris, const std::vector<PiecePlacement>& placements)
 {
 	TCPClient& client = TCPClient::GetInstance();
@@ -72,13 +72,6 @@ void PiecePlacementSender::Send(const Tetris& tetris, const std::vector<PiecePla
 
 		bytes.push_back(static_cast<uint8_t>(actionCount & 0xFF));
 		bytes.push_back(static_cast<uint8_t>((actionCount >> 8) & 0xFF));
-
-		// 조각 배치와 줄 제거를 반영한 보드를 AI 입력으로 전달 (내부 보드 행 순서 유지)
-		for (map_size y = 0; y < BoardState::maxHeight; y++)
-		{
-			for (map_size x = 0; x < BoardState::width; x++)
-				bytes.push_back(static_cast<uint8_t>(placement.boardAfter[y][x]));
-		}
 
 		for (AIAction action : placement.actions)
 			bytes.push_back(static_cast<uint8_t>(action));

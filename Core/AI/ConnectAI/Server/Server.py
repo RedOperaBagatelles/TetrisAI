@@ -14,6 +14,7 @@ def ServerLoop(dataQueue: Queue):
     while True:
         policiesByGameID = {}
         resultsByGameID = {}
+        latestBoardsByGameID = {}
         population = []
         generation = 0
         rng = random.Random()
@@ -33,6 +34,8 @@ def ServerLoop(dataQueue: Queue):
                 # 현재 받은 MessageType이 게임 상태인 경우
                 if messageType == "game_state":
                     state = GameState.FromBytes(message)
+                    # 가능한 배치 메시지에는 배치 후 보드가 실리지 않으므로, 게임별 최신 보드를 기억해 두었다가 재구성에 사용한다.
+                    latestBoardsByGameID[state.gameID] = state.board
                     dataQueue.put({
                         "kind": "state",
                         "state": state,
@@ -98,7 +101,7 @@ def ServerLoop(dataQueue: Queue):
 
                 # 가능한 배치에서 AI가 선택한 후보만 출력
                 if messageType == "possible_placements":
-                    placements = PossiblePlacements.FromBytes(message)
+                    placements = message
 
                     if placements.placements:
                         gameID = placements.gameID
@@ -106,8 +109,14 @@ def ServerLoop(dataQueue: Queue):
                             print(f"[WARN] No genome assigned to gameID={gameID}; placement ignored")
                             continue
 
+                        # 배치 후 보드는 클라이언트가 보내지 않으므로 최신 게임 상태 보드로 특징을 계산한다.
+                        boardBefore = latestBoardsByGameID.get(gameID)
+                        if boardBefore is None:
+                            print(f"[WARN] No board for gameID={gameID}; placement ignored")
+                            continue
+
                         policy = policiesByGameID[gameID]
-                        selectedIndex, probabilities = policy.Select(placements.placements)
+                        selectedIndex, probabilities = policy.Select(placements.placements, boardBefore)
                         selected = placements.placements[selectedIndex]
                         dataQueue.put({
                             "kind": "selection",

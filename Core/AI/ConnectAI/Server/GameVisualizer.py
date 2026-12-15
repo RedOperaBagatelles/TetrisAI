@@ -1,6 +1,6 @@
 import tkinter as tk
 from tkinter import font as tkfont
-from queue import Queue
+from queue import Queue, Empty
 from GameState import GameState, PieceType
 
 
@@ -49,6 +49,12 @@ class GameVisualizer:
         self.DrawBoardBorder()
         self.InitBoardCells()
         self.InitInfoTexts()
+
+        # 직전에 그린 보드 값. 바뀐 칸만 다시 칠해 Tk 호출 수를 줄인다.
+        self.lastBoard = None
+
+        # 조각 종류별 색상 문자열 캐시 (PieceColor 결과를 그대로 재사용)
+        self.colorCache = {}
 
     def DrawBoardBorder(self):
         x1 = BOARD_X - 2
@@ -151,12 +157,32 @@ class GameVisualizer:
         except ValueError:
             return "#555555"
 
+    def ColorForValue(self, value):
+        color = self.colorCache.get(value)
+        if color is None:
+            color = self.PieceColor(value)
+            self.colorCache[value] = color
+        return color
+
     def UpdateData(self, state, rawBytes, sessionID=None):
+        previous = self.lastBoard
+
         for y in range(self.boardHeight):
+            row = state.board[y]
+            previousRow = previous[y] if previous is not None else None
+
             for x in range(self.boardWidth):
-                cellValue = state.board[y][x]
-                color = self.PieceColor(cellValue)
-                self.canvas.itemconfig(self.cells[y][x], fill=color)
+                cellValue = row[x]
+
+                # 값이 그대로인 칸은 Tk를 다시 호출하지 않는다.
+                if previousRow is not None and previousRow[x] == cellValue:
+                    continue
+
+                self.canvas.itemconfig(
+                    self.cells[y][x], fill=self.ColorForValue(cellValue)
+                )
+
+        self.lastBoard = [row[:] for row in state.board]
 
         cp = state.currentPiece
         
@@ -208,22 +234,44 @@ class GameVisualizer:
         self.canvas.itemconfig(self.game_count_text, text=f"Game Instances: {gameCount}")
 
     def PollQueue(self):
+        # 큐에는 초당 수백~수천 개의 상태/선택 메시지가 쌓인다.
+        # 화면은 하나만 보여주므로 모두 그리지 않고, 종류별 최신 메시지만 골라 한 번씩만 반영한다.
+        latestState = None
+        latestSelection = None
+        latestGameCount = None
+
         try:
             while True:
                 message = self.dataQueue.get_nowait()
+                kind = message.get("kind")
 
-                if message.get("kind") == "state":
-                    self.UpdateData(message["state"], message["rawBytes"], message.get("sessionID"))
+                if kind == "state":
+                    latestState = message
+                elif kind == "selection":
+                    latestSelection = message
+                elif kind == "game_count":
+                    latestGameCount = message
 
-                elif message.get("kind") == "selection":
-                    self.UpdateSelection(message["placement"], message.get("index"), message.get("gameID"))
-
-                elif message.get("kind") == "game_count":
-                    self.UpdateGameCount(message["count"])
-
-        except Exception:
+        except Empty:
             pass
-        
+
+        if latestGameCount is not None:
+            self.UpdateGameCount(latestGameCount["count"])
+
+        if latestState is not None:
+            self.UpdateData(
+                latestState["state"],
+                latestState["rawBytes"],
+                latestState.get("sessionID"),
+            )
+
+        if latestSelection is not None:
+            self.UpdateSelection(
+                latestSelection["placement"],
+                latestSelection.get("index"),
+                latestSelection.get("gameID"),
+            )
+
         self.root.after(16, self.PollQueue)
 
     def Run(self):

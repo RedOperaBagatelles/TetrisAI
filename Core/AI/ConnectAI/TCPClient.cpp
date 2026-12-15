@@ -6,6 +6,7 @@
 #include "Core/AI/AIInput.h"
 
 #include <cctype>
+#include <algorithm>
 #include <iostream>
 #include <random>
 #include <string>
@@ -131,6 +132,16 @@ void TCPClient::Initialize()
 
 		// 서버와 연결이 되었는지 확인하는 데이터 전송
 		std::string message = GetCheckConnectMessage();
+
+		// 작은 메시지를 자주 주고받으므로 Nagle 알고리즘이 패킷 전송을 지연시키지 않도록 한다.
+		int noDelay = 1;
+		setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+
+		// 서버가 잠시 바쁠 때 send()가 메인 스레드를 오래 블로킹하지 않도록 송신 버퍼를 넉넉히 잡는다.
+		// 클라이언트는 서버 응답에 대한 반응으로만 전송하므로, 버퍼가 무한정 커지지 않는다.
+		int sendBufferSize = 8 << 20;	// 8 MiB
+		setsockopt(sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sendBufferSize), sizeof(sendBufferSize));
+
 		send(sock, message.data(), static_cast<int>(message.size()), 0);
 
 		// 서버로부터 응답 받음
@@ -407,30 +418,80 @@ void TCPClient::AddActions(SessionID commandSessionID, GameCapacity targetGameID
 
 void TCPClient::RunProcessActions()
 {
-	// 서버로부터 수신한 명령을 실행하는 동안 세대 전환이 요청되면 큐를 비우고 모든 게임을 리셋
-	if (generationResetRequested.exchange(false))
+	// 세대 전환 리셋을 진행 중이면 이번 프레임 분량만 처리한다.
+	// 1000개 게임을 한 프레임에 리셋하면 초기 배치 복사/전송이 몰려 수백 ms 프레임이 생긴다.
+	if (isResettingGeneration)
+	{
+		constexpr std::size_t resetPerFrame = 64;
+		std::size_t remaining = pendingResetGames.size() - pendingResetIndex;
+		std::size_t count = remaining < resetPerFrame ? remaining : resetPerFrame;
+		const std::size_t end = pendingResetIndex + count;
+
+		for (; pendingResetIndex < end; ++pendingResetIndex)
+		{
+			if (pendingResetGames[pendingResetIndex] != nullptr)
+				pendingResetGames[pendingResetIndex]->Reset();
+		}
+
+		if (pendingResetIndex >= pendingResetGames.size())
+		{
+			pendingResetGames.clear();
+			pendingResetIndex = 0;
+			isResettingGeneration = false;
+		}
+	}
+
+	// 세대 전환이 새로 요청되면 대기 큐를 비우고 리셋할 게임 목록만 준비한다.
+	// 실제 리셋은 다음 프레임들에서 나눠서 수행한다.
+	else if (generationResetRequested.exchange(false))
 	{
 		ClearPendingActions();
+		pendingCommands.clear();
+
+		pendingResetGames.clear();
+		pendingResetGames.reserve(games.size());
 
 		for (const auto& [gameID, game] : games)
 		{
 			if (game != nullptr)
-				game->Reset();
+				pendingResetGames.push_back(game);
 		}
 
+		pendingResetIndex = 0;
+		isResettingGeneration = true;
 		return;
 	}
 
-	// 대기 중인 명령들을 복사하여 로컬에서 처리 (큐를 비우고 잠금 해제)
-	std::deque<WaitActionCommand> commands;
+	// 대기 중인 명령들을 로컬 큐로 옮긴다. (수신 큐는 즉시 잠금 해제)
 	{
 		std::lock_guard<std::mutex> lock(waitActionsMutex);
-		commands.swap(waitActions);
+
+		if (pendingCommands.empty())
+		{
+			pendingCommands.swap(waitActions);
+		}
+		else
+		{
+			for (WaitActionCommand& command : waitActions)
+				pendingCommands.push_back(std::move(command));
+
+			waitActions.clear();
+		}
 	}
 
-	// 큐에 있는 명령들을 순서대로 실행
-	for (const WaitActionCommand& command : commands)
+	// 한 프레임에 모든 명령을 처리하면 서버가 몰아서 보낸 구간에서 긴 프레임이 생기므로,
+	// 프레임당 처리량을 제한하고 나머지는 다음 프레임으로 넘긴다.
+	constexpr std::size_t commandsPerFrame = 128;
+	std::size_t processed = 0;
+
+	while (!pendingCommands.empty() && processed < commandsPerFrame)
+	{
+		WaitActionCommand command = std::move(pendingCommands.front());
+		pendingCommands.pop_front();
+
 		ExecuteActions(command.sessionID, command.gameID, command.actionNames);
+		++processed;
+	}
 }
 
 void TCPClient::ClearPendingActions()

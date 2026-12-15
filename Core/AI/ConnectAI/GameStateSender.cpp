@@ -8,7 +8,6 @@
 
 #include <utility>
 #include <cstdint>
-#include <cstddef>
 
 std::map<GameCapacity, std::vector<uint8_t>> GameStateSender::pendingMessages;
 
