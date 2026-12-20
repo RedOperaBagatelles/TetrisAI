@@ -50,6 +50,8 @@ class GeneticPolicy:
     SMALL_MUTATION_SIGMA = 0.04                                 # 작은 변이의 가우시안 표준편차
     LARGE_MUTATION_RATE = 0.08                                  # 큰 변이의 유전자별 변이 확률
     LARGE_MUTATION_SIGMA = 0.16                                 # 큰 변이의 가우시안 표준편차
+    PLACEMENT_SCORE_BIAS = 2.0                                  # 배치 점수를 선택 logit에 반영하는 강도
+    PLACEMENT_SCORE_SCALE = 200.0                               # 배치 점수 정규화 스케일 (tanh 입력)
     GENOME_LENGTH = HIDDEN * (INPUTS + 1) + HIDDEN + 1
     MODEL_PATH = os.path.join(os.path.dirname(__file__), "genetic_policy.json")
 
@@ -377,6 +379,19 @@ class GeneticPolicy:
 
             featureRows = [self._features(placement) for placement in placements]
             logits = self._forward_logits(featureRows)
+
+        # ScoreManager가 계산한 배치 점수(높이/구멍/울퉁불퉁함/홀드 페널티 포함)를 logit 바이어스로 반영한다.
+        # 신경망은 보드 셀만 보고 높이를 직접 알기 어려우므로, 이미 계산된 페널티를 선택에 직접 되먹여
+        # 높게 쌓는 배치가 뽑히는 것을 억제한다. tanh로 정규화해 점수가 극단적으로 커도 한쪽으로 쏠리지 않게 한다.
+        scoreBiases = [
+            self.PLACEMENT_SCORE_BIAS * math.tanh(placement.score / self.PLACEMENT_SCORE_SCALE)
+            for placement in placements
+        ]
+
+        if np is not None:
+            logits = np.asarray(logits, dtype=np.float64) + np.asarray(scoreBiases, dtype=np.float64)
+        else:
+            logits = [logit + bias for logit, bias in zip(logits, scoreBiases)]
 
         probabilities = self._softmax_flat(logits)
 

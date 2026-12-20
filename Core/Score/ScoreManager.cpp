@@ -30,15 +30,16 @@ ScoreManager::Metrics ScoreManager::CalculateMetrics(const map_size board[BoardS
 		columnHeights[col] = height;
 		metrics.aggregateHeight += height;
 
-		// 아래쪽에 블록이 있으면서 위쪽이 빈 칸이면 구멍
-		bool hasBlockBelow = false;
+		// 위쪽에 블록이 있으면서 아래쪽이 빈 칸이면 구멍 (동공)
+		// 아래→위로 세면 기둥 위의 빈 공간까지 구멍으로 잡혀 천장까지 채우려는 잘못된 유인이 생긴다.
+		bool hasBlockAbove = false;
 
-		for (int row = 0; row < BoardState::height; row++)
+		for (int row = BoardState::height - 1; row >= 0; row--)
 		{
 			if (board[row][col] != 0)
-				hasBlockBelow = true;
+				hasBlockAbove = true;
 
-			else if (hasBlockBelow)
+			else if (hasBlockAbove)
 				metrics.holes++;
 		}
 	}

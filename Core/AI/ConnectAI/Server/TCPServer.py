@@ -120,15 +120,17 @@ class TCPServer:
         if header is None:
             return None, None
 
-        # Game Over 결과: type(1) + gameID(uint16) + 최종 점수(int32)
+        # Game Over 결과: type(1) + gameID(uint16) + 최종 점수(int32) + 제거 줄 수(int32) + 배치 조각 수(int32)
         if header[0] == 0x03:
-            body = self.ReceiveDataFromClient(6)
+            body = self.ReceiveDataFromClient(14)
             if body is None:
                 return None, None
             message = header + body
             gameID = int.from_bytes(message[1:3], 'little')
             finalScore = int.from_bytes(message[3:7], 'little', signed=True)
-            return "game_over", (gameID, finalScore)
+            lineCount = int.from_bytes(message[7:11], 'little', signed=True)
+            pieceCount = int.from_bytes(message[11:15], 'little', signed=True)
+            return "game_over", (gameID, finalScore, lineCount, pieceCount)
 
         # 첫 바이트가 GameState.MESSAGE_TYPE이면 고정 크기 게임 상태 바이너리로 보고 정확히 그 크기만큼 수신
         if header[0] == GameState.MESSAGE_TYPE:
@@ -220,15 +222,16 @@ class TCPServer:
         if self.connectSocket is None:
             print("[WARN] 클라이언트가 연결되지 않았습니다. 메시지를 전송할 수 없습니다.")
             return
-        
+
+        # socket.send()는 일부만 전송할 수 있으므로 sendall()로 전체를 전송한다.
         if isinstance(message, str):
-            self.connectSocket.send(message.encode())    # 문자열을 bytes로 변환하여 전송
+            self.connectSocket.sendall(message.encode())
         elif isinstance(message, bytes):
-            self.connectSocket.send(message)
+            self.connectSocket.sendall(message)
         elif isinstance(message, bytearray):
-            self.connectSocket.send(bytes(message))
+            self.connectSocket.sendall(bytes(message))
         else:
-            self.connectSocket.send(str(message).encode())
+            self.connectSocket.sendall(str(message).encode())
 
     # 바이트 데이터를 클라이언트에 전송하는 메소드
     def SendBytes(self, data):
@@ -237,12 +240,27 @@ class TCPServer:
             return
 
         if isinstance(data, (bytes, bytearray)):
-            self.connectSocket.send(bytes(data))
+            self.connectSocket.sendall(bytes(data))
         else:
-            self.connectSocket.send(data)
+            self.connectSocket.sendall(data)
 
     # 서버에서 선택한 경로 인덱스를 특정 게임에 응답
-    def SelectPathIndex(self, index, gameID=None, sessionID=None):
+    def SelectPathIndex(self, index, gameID=None, sessionID=None, generation=None):
+        def SendNoAction(message):
+            # 선택할 후보가 없어도 클라이언트가 게임을 계속 진행할 수 있도록 NONE 액션을 보낸다.
+            response = {
+                "Type": "SelectPathIndex",
+                "Status": "Response",
+                "SessionID": str(sessionID) if sessionID is not None else str(self.sessionID),
+                "GameID": str(gameID) if gameID is not None else "0",
+                "Actions": ["NONE"],
+                "Message": message,
+            }
+            if generation is not None:
+                response["Generation"] = str(generation)
+
+            self.Send(json.dumps(response, separators=(',', ':')))
+
         def SendError(message):
             response = {
                 "Type": "SelectPathIndex",
@@ -303,12 +321,17 @@ class TCPServer:
         placements = self.placementsByGameID.get((targetSession, gameID))
 
         if placements is None:
-            SendError("NoPlacementsForGame")
+            SendNoAction("NoPlacementsForGame")
+            return
+
+        # 후보가 없으면 클라이언트가 응답을 무한정 기다리지 않도록 NONE 액션을 보낸다.
+        if not placements.placements:
+            SendNoAction("EmptyPlacements")
             return
 
         # 인덱스가 범위를 벗어난 경우
         if idx < 0 or idx >= len(placements.placements):
-            SendError("IndexOutOfRange")
+            SendNoAction("IndexOutOfRange")
             return
 
         # 선택된 배치 가져오기
@@ -328,6 +351,9 @@ class TCPServer:
             "ActionCount": len(actionNames),
             "Actions": actionNames
         }
+        if generation is not None:
+            response["Generation"] = str(generation)
+
         self.Send(json.dumps(response, separators=(',', ':')))
 
     # 클라이언트 및 서버 소켓 종료 메소드

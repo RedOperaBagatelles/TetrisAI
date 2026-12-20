@@ -23,6 +23,7 @@ struct WaitActionCommand
 {
 	SessionID sessionID;
 	GameCapacity gameID;
+	std::uint64_t generation = 0;
 	std::vector<std::string> actionNames;
 };
 
@@ -60,8 +61,12 @@ private:
 	bool CheckConnect(std::string_view message) const;		// 서버와 연결되었는지 확인하는 메소드
 
 	void ReceiveLoop();										// 수신 루프
-	void AddActions(SessionID commandSessionID, GameCapacity targetGameID, std::vector<std::string> actionNames);				// 서버로부터 수신한 명령을 대기 큐에 추가하는 메소드
-	void ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, const std::vector<std::string>& actionNames);	// 서버로부터 수신한 명령을 실제 게임 객체에서 실행하는 메소드
+	void AddActions(SessionID commandSessionID, GameCapacity targetGameID, std::uint64_t generation, std::vector<std::string> actionNames);	// 서버로부터 수신한 명령을 대기 큐에 추가하는 메소드
+	void ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, std::uint64_t generation, const std::vector<std::string>& actionNames);	// 서버로부터 수신한 명령을 실제 게임 객체에서 실행하는 메소드
+	bool SendAll(const char* data, int size) const;		// size 바이트를 모두 전송할 때까지 반복 (부분 전송/오류 처리)
+	void HandleServerMessage(const std::string& message);	// 완성된 서버 JSON 메시지 1개를 처리
+
+	std::uint64_t currentGeneration = 0;				// 마지막으로 받은 StartNextGeneration의 세대 번호 (0이면 아직 세대 정보 없음)
 
 	SOCKET sock = INVALID_SOCKET;
 

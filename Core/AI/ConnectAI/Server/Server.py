@@ -18,6 +18,7 @@ def ServerLoop(dataQueue: Queue):
         population = []
         generation = 0
         rng = random.Random()
+        currentGeneration = 0
         try:
             server = TCPServer()
             server.Start()
@@ -47,7 +48,7 @@ def ServerLoop(dataQueue: Queue):
 
                 # 현재 받은 MessageType이 게임 종료인 경우
                 if messageType == "game_over":
-                    gameID, finalScore = message
+                    gameID, finalScore, lineCount, pieceCount = message
                     
                     # 게임 종료 메시지를 받은 gameID가 policiesByGameID에 존재하지 않으면 경고 로그를 출력하고 무시
                     if gameID not in policiesByGameID:
@@ -58,24 +59,31 @@ def ServerLoop(dataQueue: Queue):
                     if gameID in resultsByGameID:
                         continue
 
-                    resultsByGameID[gameID] = finalScore
-                    print(f"[GA] Generation {generation}: game {gameID} finished with score {finalScore} "
-                          f"({len(resultsByGameID)}/{server.gameCount})")
+                    resultsByGameID[gameID] = {
+                        "score": finalScore,
+                        "lines": lineCount,
+                        "pieces": pieceCount,
+                    }
 
                     # 모든 게임이 종료되었는지 확인하고, 종료되었다면 챔피언 모델을 저장하고 다음 세대를 시작
                     if server.gameCount > 0 and len(resultsByGameID) == server.gameCount:
-                        # 점수 상위 5개 게놈을 엘리트로 보존
+                        # 랭킹: 제거한 줄 수 → 배치한 조각 수 → 기존 점수 순 (페널티로 점수가 깎여도 줄 수가 우선)
                         rankedGameIDs = sorted(
                             resultsByGameID,
-                            key=resultsByGameID.get,
+                            key=lambda id: (
+                                resultsByGameID[id]["lines"],
+                                resultsByGameID[id]["pieces"],
+                                resultsByGameID[id]["score"],
+                            ),
                             reverse=True,
                         )[:GeneticPolicy.ELITE_COUNT]
                         elites = [policiesByGameID[gameID].GetGenome()[:] for gameID in rankedGameIDs]
-                        bestScore = resultsByGameID[rankedGameIDs[0]]
+                        bestScore = resultsByGameID[rankedGameIDs[0]]["score"]
                         GeneticPolicy.SaveModel(elites, generation, bestScore)
 
                         # 다음 세대를 시작하기 위해 세대 수를 증가시키고, 현재 게임 수만큼 인구를 생성
                         generation += 1
+                        currentGeneration = generation
                         population = GeneticPolicy.CreatePopulation(elites, generation, rng, server.gameCount)
                         policiesByGameID = {
                             gameID: GeneticPolicy(genome=population[gameID - 1])
@@ -83,11 +91,13 @@ def ServerLoop(dataQueue: Queue):
                         }
                         
                         eliteSummary = [
-                            (rank + 1, gameID, resultsByGameID[gameID])
+                            (rank + 1, gameID, resultsByGameID[gameID]["lines"],
+                             resultsByGameID[gameID]["pieces"], resultsByGameID[gameID]["score"])
                             for rank, gameID in enumerate(rankedGameIDs)
                         ]
                         
-                        print(f"[GA] Top {len(rankedGameIDs)}: " f"{eliteSummary}; "f"generation {generation} has {len(population)} genomes.")
+                        print(f"[GA] Top {len(rankedGameIDs)} (rank, gameID, lines, pieces, score): "
+                              f"{eliteSummary}; generation {generation} has {len(population)} genomes.")
                         resultsByGameID = {}
                         
                         # 다음 세대를 시작하도록 클라이언트에게 메시지 전송
@@ -102,30 +112,37 @@ def ServerLoop(dataQueue: Queue):
                 # 가능한 배치에서 AI가 선택한 후보만 출력
                 if messageType == "possible_placements":
                     placements = message
+                    gameID = placements.gameID
 
-                    if placements.placements:
-                        gameID = placements.gameID
-                        if gameID not in policiesByGameID:
-                            print(f"[WARN] No genome assigned to gameID={gameID}; placement ignored")
-                            continue
+                    # 어떤 이유로 선택하지 못하더라도 클라이언트가 응답을 기다리며 멈추지 않도록
+                    # 항상 SelectPathIndex 응답을 보낸다. (실패 시 오류 응답)
+                    if not placements.placements:
+                        server.SelectPathIndex(-1, gameID, server.sessionID, currentGeneration)
+                        continue
 
-                        # 배치 후 보드는 클라이언트가 보내지 않으므로 최신 게임 상태 보드로 특징을 계산한다.
-                        boardBefore = latestBoardsByGameID.get(gameID)
-                        if boardBefore is None:
-                            print(f"[WARN] No board for gameID={gameID}; placement ignored")
-                            continue
+                    if gameID not in policiesByGameID:
+                        print(f"[WARN] No genome assigned to gameID={gameID}; placement ignored")
+                        server.SelectPathIndex(-1, gameID, server.sessionID, currentGeneration)
+                        continue
 
-                        policy = policiesByGameID[gameID]
-                        selectedIndex, probabilities = policy.Select(placements.placements, boardBefore)
-                        selected = placements.placements[selectedIndex]
-                        dataQueue.put({
-                            "kind": "selection",
-                            "placement": selected,
-                            "index": selectedIndex,
-                            "gameID": placements.gameID,
-                            "sessionID": server.sessionID,
-                        })
-                        server.SelectPathIndex(selectedIndex, placements.gameID, server.sessionID)
+                    # 배치 후 보드는 클라이언트가 보내지 않으므로 최신 게임 상태 보드로 특징을 계산한다.
+                    boardBefore = latestBoardsByGameID.get(gameID)
+                    if boardBefore is None:
+                        print(f"[WARN] No board for gameID={gameID}; placement ignored")
+                        server.SelectPathIndex(-1, gameID, server.sessionID, currentGeneration)
+                        continue
+
+                    policy = policiesByGameID[gameID]
+                    selectedIndex, probabilities = policy.Select(placements.placements, boardBefore)
+                    selected = placements.placements[selectedIndex]
+                    dataQueue.put({
+                        "kind": "selection",
+                        "placement": selected,
+                        "index": selectedIndex,
+                        "gameID": placements.gameID,
+                        "sessionID": server.sessionID,
+                    })
+                    server.SelectPathIndex(selectedIndex, placements.gameID, server.sessionID, currentGeneration)
 
                     continue
 
@@ -164,13 +181,13 @@ def ServerLoop(dataQueue: Queue):
 
                         elites, previousGeneration = GeneticPolicy.LoadModel()
                         generation = previousGeneration + 1
+                        currentGeneration = generation
                         population = GeneticPolicy.CreatePopulation(elites, generation, rng, gameCount)
                         policiesByGameID = {
                             gameID: GeneticPolicy(genome=population[gameID - 1])
                             for gameID in range(1, min(gameCount, len(population)) + 1)
                         }
                         resultsByGameID = {}
-                        print(f"[GA] Generation {generation}: {len(population)} genomes "f"for {server.gameCount} games")
 
                         if gameIDSize is not None and int(gameIDSize) != expectedGameIDSize:
                             print(f"[WARN] gameID 크기 불일치! 클라이언트={gameIDSize}, 서버={expectedGameIDSize}")
@@ -193,7 +210,7 @@ def ServerLoop(dataQueue: Queue):
                         gameID = request.get("GameID", request.get("gameID"))
                         sessionID = request.get("SessionID", request.get("sessionID"))
 
-                        server.SelectPathIndex(index, gameID, sessionID)
+                        server.SelectPathIndex(index, gameID, sessionID, currentGeneration)
 
                         continue
 
