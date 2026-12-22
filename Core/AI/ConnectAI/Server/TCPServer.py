@@ -1,5 +1,6 @@
 ﻿import socket
 import json
+import struct
 from GameState import GameState
 from PossiblePlacements import PossiblePlacements
 
@@ -15,6 +16,8 @@ class TCPServer:
         self.address = None         # 연결된 클라이언트 주소
         self.sessionID = None       # 연결된 클라이언트의 세션 ID (핸드셰이크에서 수신)
         self.placementsByGameID = {}    # (sessionID, gameID) → 가장 최근에 수신한 가능한 배치 목록
+        self.recvBuffer = bytearray()   # TCP 스트림에서 미리 읽어 둔 바이트 (recv 호출 횟수를 줄임)
+        self.recvOffset = 0             # 버퍼에서 아직 처리하지 않은 첫 바이트의 위치 (앞에서부터 지우지 않아 memmove 최소화)
 
     # 서버 소켓 생성 및 연결 대기 시작 메소드
     def Start(self):
@@ -36,30 +39,75 @@ class TCPServer:
         # 새 연결에서는 이전 세션의 게임 상태를 모두 버린다.
         self.sessionID = None
         self.placementsByGameID.clear()
+        self.recvBuffer.clear()
+        self.recvOffset = 0
 
         print(f"[Info] 연결된 클라이언트 주소 : {self.address}")
 
-    # 정확히 size 바이트를 모아서 수신 (TCP는 스트림이라 한 번의 recv로 다 오지 않을 수 있음)
-    def ReceiveDataFromClient(self, size):
-        buffer = bytearray()
+    # 버퍼에서 아직 읽지 않은 바이트 수
+    def Available(self):
+        return len(self.recvBuffer) - self.recvOffset
 
-        while len(buffer) < size:
+    # 처리한 바이트가 많아지면 버퍼 앞부분을 잘라낸다. (남은 바이트만 이동하므로 비용이 작다)
+    def MaybeCompact(self):
+        if self.recvOffset >= 65536:
+            del self.recvBuffer[:self.recvOffset]
+            self.recvOffset = 0
+
+    # 버퍼에 최소 size 바이트(미처리 기준)가 쌓일 때까지 수신한다.
+    def EnsureBuffered(self, size):
+        buffer = self.recvBuffer
+
+        while len(buffer) - self.recvOffset < size:
             try:
-                # 남은 만큼만 추가로 수신
-                chunk = self.connectSocket.recv(size - len(buffer))
+                chunk = self.connectSocket.recv(65536)
 
             except ConnectionResetError:
                 print("[Info] 클라이언트에 의해 연결이 종료되었습니다.")
-                return None
+                return False
 
             # 빈 데이터는 연결 종료를 의미
             if not chunk:
-                return None
+                return False
 
-            # 들어온 데이터만큼 buffer에 추가 (클라이언트로부터 수신되지 못한 데이터는 다음에 recv에서 수신됨)
             buffer.extend(chunk)
 
-        return bytes(buffer)
+        return True
+
+    # 정확히 size 바이트를 모아서 수신 (TCP는 스트림이라 한 번의 recv로 다 오지 않을 수 있음)
+    def ReceiveDataFromClient(self, size):
+        if size <= 0:
+            return b""
+
+        if not self.EnsureBuffered(size):
+            return None
+
+        start = self.recvOffset
+        data = bytes(self.recvBuffer[start:start + size])
+        self.recvOffset = start + size
+        self.MaybeCompact()
+        return data
+
+    # 메시지 헤더 1바이트를 읽는다. 버퍼가 비었으면 정확히 1바이트만 읽어
+    # 뒤따르는 텍스트(JSON) 메시지를 과도하게 선점하지 않도록 한다.
+    def ReceiveHeaderByte(self):
+        if self.recvOffset < len(self.recvBuffer):
+            value = self.recvBuffer[self.recvOffset]
+            self.recvOffset += 1
+            self.MaybeCompact()
+            return bytes((value,))
+
+        try:
+            chunk = self.connectSocket.recv(1)
+
+        except ConnectionResetError:
+            print("[Info] 클라이언트에 의해 연결이 종료되었습니다.")
+            return None
+
+        if not chunk:
+            return None
+
+        return chunk
 
     # 클라이언트로부터 메시지 하나를 수신해 (종류, 내용) 튜플로 반환하는 메소드
     def ReceiveMessage(self):
@@ -67,20 +115,22 @@ class TCPServer:
         if self.connectSocket is None:
             return None, None
 
-        header = self.ReceiveDataFromClient(1)
+        header = self.ReceiveHeaderByte()
 
         if header is None:
             return None, None
 
-        # Game Over 결과: type(1) + gameID(uint16) + 최종 점수(int32)
+        # Game Over 결과: type(1) + gameID(uint16) + 최종 점수(int32) + 제거 줄 수(int32) + 배치 조각 수(int32)
         if header[0] == 0x03:
-            body = self.ReceiveDataFromClient(6)
+            body = self.ReceiveDataFromClient(14)
             if body is None:
                 return None, None
             message = header + body
             gameID = int.from_bytes(message[1:3], 'little')
             finalScore = int.from_bytes(message[3:7], 'little', signed=True)
-            return "game_over", (gameID, finalScore)
+            lineCount = int.from_bytes(message[7:11], 'little', signed=True)
+            pieceCount = int.from_bytes(message[11:15], 'little', signed=True)
+            return "game_over", (gameID, finalScore, lineCount, pieceCount)
 
         # 첫 바이트가 GameState.MESSAGE_TYPE이면 고정 크기 게임 상태 바이너리로 보고 정확히 그 크기만큼 수신
         if header[0] == GameState.MESSAGE_TYPE:
@@ -94,21 +144,28 @@ class TCPServer:
 
         # 첫 바이트가 PossiblePlacements.MESSAGE_TYPE이면 가변 크기 배치 메시지로 보고 전체를 수신
         if header[0] == PossiblePlacements.MESSAGE_TYPE:
-            message = self.ReceivePossiblePlacements(header)
+            placements = self.ReceivePossiblePlacements(header)
 
-            if message is None:
+            if placements is None:
                 return None, None
 
-            return "possible_placements", message
+            return "possible_placements", placements
 
         # 그 외에는 기존과 동일하게 텍스트(JSON) 메시지로 보고 나머지를 한 번에 수신
-        try:
-            rest = self.connectSocket.recv(self.maxReceiveSize)
+        # (헤더 1바이트를 정확히 읽었으므로 버퍼에는 이 메시지의 나머지가 있거나 비어 있다)
+        if self.recvOffset < len(self.recvBuffer):
+            rest = bytes(self.recvBuffer[self.recvOffset:])
+            self.recvOffset = len(self.recvBuffer)
+            self.MaybeCompact()
 
-        # 연결이 끊어졌거나 수신에 실패하면 (None, None)을 반환
-        except ConnectionResetError:
-            print("[ERROR] 클라이언트로부터 연결이 끊어졌습니다.")
-            return None, None
+        else:
+            try:
+                rest = self.connectSocket.recv(self.maxReceiveSize)
+
+            # 연결이 끊어졌거나 수신에 실패하면 (None, None)을 반환
+            except ConnectionResetError:
+                print("[ERROR] 클라이언트로부터 연결이 끊어졌습니다.")
+                return None, None
 
         # bytes → 문자열로 변환하여 반환
         try:
@@ -118,63 +175,63 @@ class TCPServer:
             print("[ERROR] 텍스트 메시지 디코딩에 실패했습니다.")
             return None, None
 
-    # 배치 메시지는 가변 길이이므로 헤더 → 배치 개수 → 각 배치(액션 개수 → 액션들) 순으로 단계적으로 수신하는 메소드
+    # 배치 메시지는 가변 길이이므로 버퍼에서 배치 개수 → 각 배치(액션 개수) 순으로 길이를 계산한 뒤
+    # 메시지를 복사하지 않고 수신 버퍼에서 바로 파싱한다.
     def ReceivePossiblePlacements(self, header):
-        # 헤더의 나머지 부분 : gameID(GameState.GAME_ID_SIZE) + 현재 조각(x, y, rotation) + 현재 조각 종류(1) + 홀드 조각(1) + 배치 개수(2)
-        body = self.ReceiveDataFromClient(PossiblePlacements.HEADER_SIZE - 1)
+        # 헤더의 나머지 부분 : gameID(2) + 현재 조각(x, y, rotation = 3) + 현재 조각 종류(1) + 홀드 조각(1) + 배치 개수(2)
+        bodySize = PossiblePlacements.HEADER_SIZE - 1
 
-        # 빈 데이터는 연결 종료를 의미
-        if body is None:
+        if not self.EnsureBuffered(bodySize):
             return None
 
-        message = bytearray(header + body)
+        buffer = self.recvBuffer
+        base = self.recvOffset
+        placementSize = PossiblePlacements.PLACEMENT_SIZE
 
-        # 배치 개수 (리틀엔디안 2바이트, 헤더의 마지막 2바이트)
-        placementCount = int.from_bytes(message[-2:], 'little')
+        # 배치 개수 (리틀엔디안 2바이트, 본문 offset 7~8)
+        placementCount = struct.unpack_from('<H', buffer, base + 7)[0]
+
+        # 각 배치의 고정 메타데이터와 액션 시퀀스 길이를 더해 전체 메시지 길이를 먼저 구한다.
+        offset = base + bodySize
 
         for _ in range(placementCount):
-            # 고정 배치 데이터 : 메타데이터 + 배치 후 보드
-            placementHeader = self.ReceiveDataFromClient(PossiblePlacements.PLACEMENT_SIZE)
-
-            if placementHeader is None:
+            if not self.EnsureBuffered(offset - base + placementSize):
                 return None
 
-            message.extend(placementHeader)
+            actionCount = struct.unpack_from('<H', buffer, offset + 9)[0]
+            offset += placementSize + actionCount
 
-            # 액션 개수는 배치 메타데이터의 offset 9~10에 위치
-            actionCount = int.from_bytes(placementHeader[9:11], 'little')
-
-            # 액션 시퀀스 수신
-            actions = self.ReceiveDataFromClient(actionCount)
-
-            if actions is None:
+            if not self.EnsureBuffered(offset - base):
                 return None
 
-            message.extend(actions)
-
+        # 한 번만 파싱하고, Server.py가 재파싱하지 않도록 파싱된 객체를 반환한다.
         try:
-            placements = PossiblePlacements.FromBytes(bytes(message))
+            placements, end = PossiblePlacements.FromBody(buffer, base)
+            self.recvOffset = end
+            self.MaybeCompact()
             self.placementsByGameID[(self.sessionID, placements.gameID)] = placements
 
         except Exception as e:
             print(f"[WARN] Failed to parse placements: {e}")
+            return None
 
-        return bytes(message)
+        return placements
 
     # 클라이언트에게 문자열 전송 메소드
     def Send(self, message):
         if self.connectSocket is None:
             print("[WARN] 클라이언트가 연결되지 않았습니다. 메시지를 전송할 수 없습니다.")
             return
-        
+
+        # socket.send()는 일부만 전송할 수 있으므로 sendall()로 전체를 전송한다.
         if isinstance(message, str):
-            self.connectSocket.send(message.encode())    # 문자열을 bytes로 변환하여 전송
+            self.connectSocket.sendall(message.encode())
         elif isinstance(message, bytes):
-            self.connectSocket.send(message)
+            self.connectSocket.sendall(message)
         elif isinstance(message, bytearray):
-            self.connectSocket.send(bytes(message))
+            self.connectSocket.sendall(bytes(message))
         else:
-            self.connectSocket.send(str(message).encode())
+            self.connectSocket.sendall(str(message).encode())
 
     # 바이트 데이터를 클라이언트에 전송하는 메소드
     def SendBytes(self, data):
@@ -183,12 +240,27 @@ class TCPServer:
             return
 
         if isinstance(data, (bytes, bytearray)):
-            self.connectSocket.send(bytes(data))
+            self.connectSocket.sendall(bytes(data))
         else:
-            self.connectSocket.send(data)
+            self.connectSocket.sendall(data)
 
     # 서버에서 선택한 경로 인덱스를 특정 게임에 응답
-    def SelectPathIndex(self, index, gameID=None, sessionID=None):
+    def SelectPathIndex(self, index, gameID=None, sessionID=None, generation=None):
+        def SendNoAction(message):
+            # 선택할 후보가 없어도 클라이언트가 게임을 계속 진행할 수 있도록 NONE 액션을 보낸다.
+            response = {
+                "Type": "SelectPathIndex",
+                "Status": "Response",
+                "SessionID": str(sessionID) if sessionID is not None else str(self.sessionID),
+                "GameID": str(gameID) if gameID is not None else "0",
+                "Actions": ["NONE"],
+                "Message": message,
+            }
+            if generation is not None:
+                response["Generation"] = str(generation)
+
+            self.Send(json.dumps(response, separators=(',', ':')))
+
         def SendError(message):
             response = {
                 "Type": "SelectPathIndex",
@@ -249,16 +321,22 @@ class TCPServer:
         placements = self.placementsByGameID.get((targetSession, gameID))
 
         if placements is None:
-            SendError("NoPlacementsForGame")
+            SendNoAction("NoPlacementsForGame")
+            return
+
+        # 후보가 없으면 클라이언트가 응답을 무한정 기다리지 않도록 NONE 액션을 보낸다.
+        if not placements.placements:
+            SendNoAction("EmptyPlacements")
             return
 
         # 인덱스가 범위를 벗어난 경우
         if idx < 0 or idx >= len(placements.placements):
-            SendError("IndexOutOfRange")
+            SendNoAction("IndexOutOfRange")
             return
 
         # 선택된 배치 가져오기
         selected = placements.placements[idx]
+        actionNames = [action.name for action in selected.actions]
 
         # gameID와 sessionID를 함께 보내 클라이언트가 정확한 보드에만 명령을 적용하도록 함
         response = {
@@ -270,9 +348,12 @@ class TCPServer:
             "X": selected.x,
             "Y": selected.y,
             "Rotation": selected.rotation,
-            "ActionCount": len(selected.actions),
-            "Actions": [action.name for action in selected.actions]
+            "ActionCount": len(actionNames),
+            "Actions": actionNames
         }
+        if generation is not None:
+            response["Generation"] = str(generation)
+
         self.Send(json.dumps(response, separators=(',', ':')))
 
     # 클라이언트 및 서버 소켓 종료 메소드

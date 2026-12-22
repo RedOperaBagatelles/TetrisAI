@@ -23,6 +23,7 @@ struct WaitActionCommand
 {
 	SessionID sessionID;
 	GameCapacity gameID;
+	std::uint64_t generation = 0;
 	std::vector<std::string> actionNames;
 };
 
@@ -60,8 +61,12 @@ private:
 	bool CheckConnect(std::string_view message) const;		// 서버와 연결되었는지 확인하는 메소드
 
 	void ReceiveLoop();										// 수신 루프
-	void AddActions(SessionID commandSessionID, GameCapacity targetGameID, std::vector<std::string> actionNames);				// 서버로부터 수신한 명령을 대기 큐에 추가하는 메소드
-	void ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, const std::vector<std::string>& actionNames);	// 서버로부터 수신한 명령을 실제 게임 객체에서 실행하는 메소드
+	void AddActions(SessionID commandSessionID, GameCapacity targetGameID, std::uint64_t generation, std::vector<std::string> actionNames);	// 서버로부터 수신한 명령을 대기 큐에 추가하는 메소드
+	void ExecuteActions(SessionID commandSessionID, GameCapacity targetGameID, std::uint64_t generation, const std::vector<std::string>& actionNames);	// 서버로부터 수신한 명령을 실제 게임 객체에서 실행하는 메소드
+	bool SendAll(const char* data, int size) const;		// size 바이트를 모두 전송할 때까지 반복 (부분 전송/오류 처리)
+	void HandleServerMessage(const std::string& message);	// 완성된 서버 JSON 메시지 1개를 처리
+
+	std::uint64_t currentGeneration = 0;				// 마지막으로 받은 StartNextGeneration의 세대 번호 (0이면 아직 세대 정보 없음)
 
 	SOCKET sock = INVALID_SOCKET;
 
@@ -75,6 +80,12 @@ private:
 	std::atomic<bool> generationResetRequested{ false };	// 서버로부터 수신한 명령을 실행하는 동안 세대 전환이 요청되면 true로 설정되어 RunProcessActions()에서 큐를 비우고 모든 게임을 리셋
 	std::mutex waitActionsMutex;							// 서버로부터 수신한 명령을 대기하는 큐에 대한 동기화용 뮤텍스
 	std::deque<WaitActionCommand> waitActions;				// 서버로부터 수신한 명령을 대기하는 큐
+	std::deque<WaitActionCommand> pendingCommands;			// 아직 실행하지 못한 명령 (프레임당 예산만큼만 처리하고 나머지는 다음 프레임으로)
+
+	// 세대 전환 시 1000개 게임을 한 프레임에 몰아 리셋하면 긴 프레임이 생기므로 여러 프레임에 나눠 처리한다.
+	std::vector<Tetris*> pendingResetGames;					// 이번 세대 전환에서 리셋할 게임 목록
+	std::size_t pendingResetIndex = 0;						// 다음에 리셋할 위치
+	bool isResettingGeneration = false;						// 세대 전환 리셋을 진행 중인지 여부
 
 	SessionID sessionID = 0;								// 재접속/다른 클라이언트와 구분하기 위한 세션 ID
 	std::size_t gameCount = 0;

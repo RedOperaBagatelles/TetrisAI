@@ -14,21 +14,128 @@
 #include "Core/Score/ScoreManager.h"
 
 #include <algorithm>
-#include <queue>
+#include <array>
+#include <cstdint>
+#include <deque>
 #include <memory>
-#include <unordered_set>
 #include <utility>
+#include <vector>
+
+namespace
+{
+	// 조각이 차지하는 4칸의 상대 보드 좌표
+	struct PieceBoardCell
+	{
+		std::uint8_t count = 0;
+		std::int8_t dx[4] = {};
+		std::int8_t dy[4] = {};
+	};
+
+	using PieceBoardCellTable = std::array<std::array<PieceBoardCell, 4>, static_cast<std::size_t>(PieceType::Count)>;
+
+	// 상태를 32비트 정수 키로 인코딩
+	inline std::uint32_t EncodeState(bool useKeyFromHold, PieceType piece, const Position& position, low_uint rotation, PieceType holdPiece, bool hasUsedHold, bool isPlaced)
+	{
+		// (x, y, 조각 종류, 회전) → 24비트 키
+		std::uint32_t key = static_cast<std::uint8_t>(position.x + 128);	// x, y는 부호 있는 8비트라 +128로 편향
+		key = (key << 8) | static_cast<std::uint8_t>(position.y + 128);
+		key = (key << 4) | (static_cast<std::uint32_t>(piece) & 0xF);
+		key = (key << 2) | (static_cast<std::uint32_t>(rotation) & 0x3);
+
+		// 홀드 관련 정보까지 포함할지 여부에 따라 키를 확장
+		if (useKeyFromHold)
+		{
+			key = (key << 4) | (static_cast<std::uint32_t>(holdPiece) & 0xF);
+			key = (key << 1) | (hasUsedHold ? 1u : 0u);
+			key = (key << 1) | (isPlaced ? 1u : 0u);
+		}
+
+		// 홀드 관련 정보를 제외하면 (x, y, 조각 종류, 회전)만으로 키를 구성
+		else
+			key = (key << 1) | (hasUsedHold ? 1u : 0u);
+
+		return key;
+	}
+
+	// 세대 스탬프 기반 개방 주소 해시 집합.
+	// 매 BFS마다 전체를 0으로 채우지 않고 세대 값만 올려 초기화 비용을 없앤다.
+	class GenerationHashSet
+	{
+	public:
+		explicit GenerationHashSet(std::size_t capacity) : keys(capacity, 0), stamps(capacity, 0), mask(capacity - 1) {}
+
+		void Begin()
+		{
+			if (++generation == 0)
+			{
+				std::fill(stamps.begin(), stamps.end(), 0);
+				generation = 1;
+			}
+		}
+
+		bool Insert(std::uint32_t key)
+		{
+			std::size_t index = (static_cast<std::uint64_t>(key) * 2654435761u) & mask;
+
+			// 용량이 충분히 크지만, 만에 하나 가득 찼을 때 무한 루프에 빠지지 않도록 상한을 둔다.
+			for (std::size_t probes = 0; probes <= mask; ++probes)
+			{
+				if (stamps[index] != generation)
+				{
+					stamps[index] = generation;
+					keys[index] = key;
+					return true;
+				}
+
+				if (keys[index] == key)
+					return false;
+
+				index = (index + 1) & mask;
+			}
+
+			return false;
+		}
+
+	private:
+		std::vector<std::uint32_t> keys;
+		std::vector<std::uint32_t> stamps;
+		std::uint32_t generation = 0;
+		std::size_t mask;
+	};
+}
 
 std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tetris& tetris)
 {
-	std::vector<PiecePlacement> results;
+	// (조각, 회전) → 점유 칸 오프셋 테이블 (최초 1회만 만듬)
+	static const PieceBoardCellTable cellTable = []
+	{
+		PieceBoardCellTable table{};
 
-	std::vector<Node> nodes;
-	std::queue<int> next;
-	std::unordered_set<StateKey, StateKeyHash> visited;
+		for (int type = 0; type < static_cast<int>(PieceType::Count); ++type)
+		{
+			const auto& shape = GetShape(static_cast<PieceType>(type));
 
-	// 같은 위치와 회전 상태의 결과는 최단 경로만 남기기 위한 집합 (BFS이므로 먼저 수집된 순서가 최단)
-	std::unordered_set<int> placePositionList;
+			for (int rotation = 0; rotation < 4; ++rotation)
+			{
+				PieceBoardCell& entry = table[type][rotation];
+
+				for (int row = 0; row < 4; ++row)
+				{
+					for (int col = 0; col < 4; ++col)
+					{
+						if (shape[rotation][row][col] == 0)
+							continue;
+
+						entry.dx[entry.count] = static_cast<std::int8_t>(col);
+						entry.dy[entry.count] = static_cast<std::int8_t>(row);
+						entry.count++;
+					}
+				}
+			}
+		}
+
+		return table;
+	}();
 
 	std::shared_ptr<Piece> currentPiece = tetris.GetCurrentPiece();
 
@@ -40,37 +147,101 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 	start.holdPiece = tetris.GetHoldPieceType();
 	start.hasUsedHold = tetris.HasUsedHold();
 
-	nodes.push_back({ start, -1, AIAction::None });
-	next.push(0);
-	visited.insert(CreateKey(start));
+	// 홀드 슬롯이 비어 있을 때 꺼낼 다음 조각. BFS는 큐를 진행시키지 않으므로 반복해서 GetNextPieces()를 호출(공유 뮤텍스 + deque 복사)하지 않고 한 번만 읽어 재사용
+	PieceType nextPieceType = PieceType::None;
+	bool hasNextPiece = false;
+	{
+		const std::deque<PieceType> nextPieces = tetris.GetNextPieces();
 
-	// 후보 점수 계산은 ApplyPiece()와 BoardState::ClearFullLines()를 사용
-	// 현재 조각은 보드에 그려져 있으므로 충돌 검사 시 start 조각이 차지하는 칸은 제외 대상
+		if (!nextPieces.empty())
+		{
+			nextPieceType = nextPieces.front();
+			hasNextPiece = true;
+		}
+	}
+
+	// 현재 조각은 보드에 그려져 있으므로, 시작 위치의 조각을 한 번만 지운 "깨끗한" 보드를 만들어 둔다.
+	// 이후 모든 상태 검사는 이 보드를 사용하므로 상태마다 자기 자신과의 충돌을 따로 배제할 필요가 없다.
+	map_size cleanBoard[BoardState::maxHeight][BoardState::width];
+	BoardState::CopyBoard(cleanBoard, tetris.GetBoard());
+
+	{
+		const PieceBoardCell& startCells = cellTable[static_cast<int>(start.currentPiece)][start.rotation & 0x3];
+
+		for (int k = 0; k < startCells.count; ++k)
+		{
+			const int boardX = start.position.x + startCells.dx[k];
+			const int boardY = BoardState::maxHeight - (start.position.y + startCells.dy[k] + 1);
+
+			if (boardX < 0 || boardX >= BoardState::width || boardY < 0 || boardY >= BoardState::maxHeight)
+				continue;
+
+			cleanBoard[boardY][boardX] = 0;
+		}
+	}
+
+	// 깨끗한 보드 위에서 해당 상태의 조각이 충돌 없이 존재할 수 있는지 확인한다.
+	const auto isValid = [&](const State& state) -> bool
+	{
+		// 원본 IsValidState와 동일하게 조각이 None이면 유효하지 않다.
+		if (state.currentPiece == PieceType::None)
+			return false;
+
+		const PieceBoardCell& cells = cellTable[static_cast<int>(state.currentPiece)][state.rotation & 0x3];
+
+		for (int k = 0; k < cells.count; ++k)
+		{
+			const int x = state.position.x + cells.dx[k];
+			const int y = state.position.y + cells.dy[k];
+
+			if (x < 0 || x >= Tetris::width || y < 0 || y > Tetris::height + Tetris::topMarginBlock)
+				return false;
+
+			if (cleanBoard[Tetris::maxHeight - (y + 1)][x])
+				return false;
+		}
+
+		return true;
+	};
+
+	// 같은 (위치, 회전, 조각 종류, 홀드 여부) 결과는 최단 경로만 남기기 위한 집합
+	// visited : 탐색 중 방문한 상태, placed : 이미 결과로 수집한 최종 배치
+	static thread_local GenerationHashSet visited(1u << 17);
+	static thread_local GenerationHashSet placed(1u << 13);
+	static thread_local std::vector<Node> nodes;
+
+	visited.Begin();
+	placed.Begin();
+
+	nodes.clear();
+
+	if (nodes.capacity() < 8192)
+		nodes.reserve(8192);
+
+	std::vector<PiecePlacement> results;
+	results.reserve(256);
+
+	nodes.push_back(Node{ start, -1, AIAction::None });
+	visited.Insert(EncodeState(true, start.currentPiece, start.position, start.rotation,
+	                           start.holdPiece, start.hasUsedHold, start.isPlaced));
+
 	constexpr AIAction actions[] = { AIAction::MoveLeft, AIAction::MoveRight, AIAction::MoveDown, AIAction::RotateClockwise, AIAction::RotateCounterClockwise, AIAction::Holding, AIAction::HardDrop };
 
-	while (!next.empty())
+	for (std::size_t head = 0; head < nodes.size(); ++head)
 	{
-		const int currentIndex = next.front();
-		next.pop();
-
-		// 노드가 추가되면 참조가 무효화될 수 있으므로 상태를 복사해 둠
-		const State current = nodes[currentIndex].state;
+		const int currentIndex = static_cast<int>(head);
+		const State current = nodes[head].state;
 
 		// 하드 드랍으로 조각이 고정된 상태는 더 이상 탐색하지 않고 결과로만 수집
 		if (current.isPlaced)
 		{
 			// 같은 (위치, 회전, 조각 종류, 홀드 여부) 결과는 최단 경로만 남김
-			const int placeKey = ((((static_cast<int>(current.position.y) * Tetris::width + static_cast<int>(current.position.x)) * 4 + static_cast<int>(current.rotation))
-				* static_cast<int>(PieceType::Count) + static_cast<int>(current.currentPiece)) * 2 + (current.hasUsedHold ? 1 : 0));
-
-			// 현재 보드에 그려진 조각을 지우고 최종 조각을 찍은 뒤 줄을 지운 보드로 점수 계산
-			if (placePositionList.insert(placeKey).second)
+			if (placed.Insert(EncodeState(false, current.currentPiece, current.position, current.rotation,
+			                              current.holdPiece, current.hasUsedHold, current.isPlaced)))
 			{
-				map_size boardAfter[Tetris::maxHeight][Tetris::width];
-				BoardState::CopyBoard(boardAfter, tetris.GetBoard());
-
-				// 현재 Piece를 보드에서 제거하고 최종 조각을 최종 위치에 적용하고 줄을 지움
-				ApplyPiece(boardAfter, start.currentPiece, start.position, start.rotation, true);
+				// 깨끗한 보드에 최종 조각을 찍은 뒤 줄을 지운 보드로 점수 계산
+				map_size boardAfter[BoardState::maxHeight][BoardState::width];
+				BoardState::CopyBoard(boardAfter, cleanBoard);
 				ApplyPiece(boardAfter, current.currentPiece, current.position, current.rotation, false);
 				const int linesCleared = BoardState::ClearFullLines(boardAfter);
 
@@ -80,7 +251,6 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 				placement.pieceType = current.currentPiece;
 				placement.usedHold = current.hasUsedHold;
 				placement.score = tetris.GetScoreManager().PlaceScore(boardAfter, linesCleared, current.hasUsedHold);
-				BoardState::CopyBoard(placement.boardAfter, boardAfter);
 				placement.actions = BuildActions(nodes, currentIndex);
 
 				results.push_back(std::move(placement));
@@ -89,10 +259,9 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 			continue;
 		}
 
-		for (int i = 0; i < sizeof(actions) / sizeof(actions[0]); i++)
+		for (const AIAction action : actions)
 		{
 			State nextState = current;
-			const AIAction action = actions[i];
 
 			switch (action)
 			{
@@ -123,7 +292,7 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 						kicked.position.x += kicks[k].x;
 						kicked.position.y += kicks[k].y;
 
-						if (IsValidState(tetris, kicked, start))
+						if (isValid(kicked))
 						{
 							nextState = kicked;
 							isRotated = true;
@@ -144,13 +313,13 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 						continue;	// 이미 홀드를 사용했으면 무시
 
 					// 홀드 슬롯이 비어 있으면 게임과 동일하게 다음 조각을 꺼내어 스폰
-					if (nextState.holdPiece == PieceType::None && tetris.GetNextPieces().empty())
+					if (nextState.holdPiece == PieceType::None && !hasNextPiece)
 						continue;
 
 					const PieceType swappedOut = nextState.currentPiece;
 
 					nextState.currentPiece = (nextState.holdPiece == PieceType::None)
-						? tetris.GetNextPieces().front()
+						? nextPieceType
 						: nextState.holdPiece;
 
 					nextState.holdPiece = swappedOut;
@@ -169,7 +338,7 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 						State below = nextState;
 						below.position.y++;
 
-						if (!IsValidState(tetris, below, start))
+						if (!isValid(below))
 							break;
 
 						nextState = below;
@@ -181,17 +350,14 @@ std::vector<PiecePlacement> PiecePlacementExplorer::GetAllPossiblePlacements(Tet
 			}
 
 			// 액션을 수행할 수 없는 상태라면 큐에 넣지 않음
-			if (!IsValidState(tetris, nextState, start))
+			if (!isValid(nextState))
 				continue;
 
-			const StateKey key = CreateKey(nextState);
-
 			// 이미 방문한 상태인지 확인
-			if (visited.find(key) == visited.end())
+			if (visited.Insert(EncodeState(true, nextState.currentPiece, nextState.position, nextState.rotation,
+			                               nextState.holdPiece, nextState.hasUsedHold, nextState.isPlaced)))
 			{
-				nodes.push_back({ nextState, currentIndex, action });
-				next.push(static_cast<int>(nodes.size() - 1));
-				visited.insert(key);
+				nodes.push_back(Node{ nextState, currentIndex, action });
 			}
 		}
 	}
@@ -254,44 +420,6 @@ Position PiecePlacementExplorer::GetSpawnPosition(PieceType type)
 	return { 3, 0 };
 }
 
-bool PiecePlacementExplorer::IsValidState(Tetris& tetris, const State& state, const State& boardPiece)
-{
-	if (state.currentPiece == PieceType::None)
-		return false;
-
-	const auto board = tetris.GetBoard();
-	const auto& shape = GetShape(state.currentPiece);
-	const auto& boardShape = GetShape(boardPiece.currentPiece);
-
-	for (map_size i = 0; i < 4; i++)
-	{
-		for (map_size j = 0; j < 4; j++)
-		{
-			if (shape[state.rotation][i][j] == 0)
-				continue;
-
-			const map_size x = state.position.x + j;
-			const map_size y = state.position.y + i;
-
-			if (x < 0 || x >= Tetris::width || y < 0 || y > Tetris::height + Tetris::topMarginBlock)
-				return false;
-
-			const int localX = static_cast<int>(x) - static_cast<int>(boardPiece.position.x);
-			const int localY = static_cast<int>(y) - static_cast<int>(boardPiece.position.y);
-
-			// 보드에 그려져 있는 현재 조각이 차지하는 칸은 자신의 블록이므로 충돌에서 제외
-			if (localX >= 0 && localX < 4 && localY >= 0 && localY < 4 &&
-				boardShape[boardPiece.rotation][localY][localX] != 0)
-				continue;
-
-			if (board[Tetris::maxHeight - (y + 1)][x])
-				return false;
-		}
-	}
-
-	return true;
-}
-
 std::vector<AIAction> PiecePlacementExplorer::BuildActions(const std::vector<Node>& nodes, int index)
 {
 	std::vector<AIAction> actions;
@@ -302,9 +430,4 @@ std::vector<AIAction> PiecePlacementExplorer::BuildActions(const std::vector<Nod
 	std::reverse(actions.begin(), actions.end());
 
 	return actions;
-}
-
-PiecePlacementExplorer::StateKey PiecePlacementExplorer::CreateKey(const State& state)
-{
-	return StateKey{ state };
 }

@@ -8,7 +8,6 @@
 
 #include <utility>
 #include <cstdint>
-#include <cstddef>
 
 std::map<GameCapacity, std::vector<uint8_t>> GameStateSender::pendingMessages;
 
@@ -37,9 +36,9 @@ void GameStateSender::SendGameOver(Tetris& tetris)
 {
 	TCPClient& client = TCPClient::GetInstance();
 
-	// 0x03 + gameID(8) + score(4)
+	// 0x03 + gameID(gameIDSize) + score(4) + lines(4) + pieces(4)
 	std::vector<uint8_t> bytes;
-	bytes.reserve(1 + gameIDSize + sizeof(std::int32_t));
+	bytes.reserve(1 + gameIDSize + sizeof(std::int32_t) * 3);
 	bytes.push_back(0x03);
 
 	// gameID를 little-endian으로 직렬화
@@ -47,10 +46,18 @@ void GameStateSender::SendGameOver(Tetris& tetris)
 	for (std::size_t i = 0; i < gameIDSize; i++)
 		bytes.push_back(static_cast<uint8_t>((gameID >> (i * 8)) & 0xFF));
 
-	// score를 little-endian으로 직렬화
-	const std::uint32_t score = static_cast<std::uint32_t>(tetris.GetScoreManager().GetScore());
-	for (std::size_t i = 0; i < sizeof(std::int32_t); i++)
-		bytes.push_back(static_cast<uint8_t>((score >> (i * 8)) & 0xFF));
+	// 점수와 랭킹 기준이 되는 줄/조각 수를 little-endian으로 직렬화
+	const auto appendInt32 = [&bytes](std::int32_t value)
+	{
+		const std::uint32_t bits = static_cast<std::uint32_t>(value);
+
+		for (std::size_t i = 0; i < sizeof(std::int32_t); i++)
+			bytes.push_back(static_cast<uint8_t>((bits >> (i * 8)) & 0xFF));
+	};
+
+	appendInt32(tetris.GetScoreManager().GetScore());
+	appendInt32(tetris.GetBoardState().GetLineClearCount());
+	appendInt32(tetris.GetBoardState().GetPiecesPlaceCount());
 
 	client.SendMessage(bytes);
 }

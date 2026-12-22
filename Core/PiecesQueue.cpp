@@ -43,6 +43,12 @@ void PiecesQueue::Reset()
 	EnsurePieces(queueSize);
 }
 
+void PiecesQueue::StartNewSequence()
+{
+	std::lock_guard<std::mutex> lock(sharedPiecesMutex);
+	sharedPieces.clear();
+}
+
 void PiecesQueue::EnsurePieces(size_t count)
 {
 	static std::mt19937 random(std::random_device{}());

@@ -31,9 +31,12 @@ public:
 private:
 	std::atomic<int> score{ 0 };
 
+	// 라인 제거 보상 비율 1 : 3 : 5 : 8 (한 번에 여러 줄을 지울수록 큰 점수)
+	// 최종 점수는 4가지 페널티(높이/구멍/울퉁불퉁함/홀드)에 의해 깎일 수 있으므로,
+	// 세대 랭킹은 이 점수 대신 줄 수 → 조각 수 → 점수 순으로 Server.py에서 별도 결정한다.
 	static constexpr int lineScores[5] = { 0, 100, 300, 500, 800 };
 
-	static constexpr int aggregateHeightWeight = 1;
+	static constexpr int aggregateHeightWeight = 10;
 	static constexpr int holesWeight = 10;
 	static constexpr int bumpinessWeight = 1;
 	static constexpr int usedHoldWeight = 5;
