@@ -552,6 +552,7 @@ void TCPClient::RunProcessActions()
 	// 실제 리셋은 다음 프레임들에서 나눠서 수행한다.
 	if (generationResetRequested.exchange(false))
 	{
+		PiecesQueue::StartNewSequence();
 		ClearPendingActions();
 		pendingCommands.clear();
 
